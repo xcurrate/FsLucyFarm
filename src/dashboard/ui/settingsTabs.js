@@ -249,7 +249,12 @@ ${renderRestSettings(config.settings?.rest)}
                             const maxSec = Math.floor((command.delayMaxMs ?? command.delayMinMs ?? command.delayMs ?? 0) / 1000);
                             return `
                                 <div class="card">
+                                    <input type="hidden" name="other${slot}Present" value="true">
                                     <label>Custom Command Lucy ${slot}</label>
+                                    <div class="toggle-row">
+                                        <span>Aktifkan Custom Command ${slot}</span>
+                                        <input type="checkbox" name="other${slot}Enabled" ${command.enabled ? 'checked' : ''}>
+                                    </div>
                                     <label>Command Text</label>
                                     <input type="text" name="other${slot}Text" value="${escapeHtml(command.text)}" placeholder="Contoh: !test">
                                     <div class="row">
@@ -288,7 +293,12 @@ ${renderRestSettings(config.settings?.rest)}
                         </div>
                         <div class="input-hint">lh + lb adalah <strong>satu pasangan</strong>: selalu dikirim berurutan <strong>lb → "sedang mengetik" → lh</strong>, dan tidak dapat diaktifkan/dimatikan terpisah. Teks dan delay sudah terkunci (${fixedMinSec}–${fixedMaxSec} detik) — cukup atur channel dan jumlah pengiriman (kosongkan = ∞).</div>
                         <div class="card">
+                            <input type="hidden" name="other4Present" value="true">
                             <label>Command Tetap: lb + lh <span class="input-hint">(pasangan selalu dikirim)</span></label>
+                            <div class="toggle-row">
+                                <span>Aktifkan Command Tetap lb + lh</span>
+                                <input type="checkbox" name="other4Enabled" ${enabled ? 'checked' : ''}>
+                            </div>
                             <div class="row">
                                 <div class="col"><label>Delay Min (detik)</label><input type="number" value="${fixedMinSec}" disabled></div>
                                 <div class="col"><label>Delay Max (detik)</label><input type="number" value="${fixedMaxSec}" disabled></div>
@@ -445,9 +455,14 @@ ${renderRestSettings(config.settings?.rest)}
                         </div>
 
                         <div class="card">
+                            <input type="hidden" name="adventurePresent" value="true">
                             <label>🗺️ AUTO ADVENTURE</label>
                             <div class="input-hint">Memproses response target hanya pada channel yang ditentukan.</div>
                             ${isRegular ? `<div class="input-hint">${premiumLockHint}</div>` : ''}
+                            <div class="toggle-row">
+                                <span>Aktifkan Auto Adventure</span>
+                                <input type="checkbox" name="adventureEnabled" ${adventure.enabled ? 'checked' : ''} ${premiumDisabled}>
+                            </div>
                             <label>Adventure Channel ID</label>
                             <input type="text" name="adventureChannelId" value="${escapeHtml(adventure.channelId || '')}" placeholder="Channel ID" ${premiumDisabled}>
                             <div class="action-group" style="margin-top: 12px;">
@@ -607,6 +622,45 @@ ${renderRestSettings(config.settings?.rest)}
         `;
     }
 
+    function renderMoneySettings({ config = {}, blackjack } = {}) {
+        blackjack = blackjack || config?.settings?.blackjack || {};
+        const isRegular = String(config?.accountTier || '').toLowerCase() === 'regular';
+        const disabled = isRegular ? 'disabled' : '';
+        const cooldownMinSec = Math.floor((blackjack.cooldownMinMs ?? 60000) / 1000);
+        const cooldownMaxSec = Math.floor((blackjack.cooldownMaxMs ?? 120000) / 1000);
+        return `
+                    <div id="tab-money-blackjack" class="tab-content">
+                        <div class="category-heading">
+                            <div>
+                                <span class="section-label">Money</span>
+                                <h3>🃏 Blackjack</h3>
+                            </div>
+                        </div>
+                        <div class="input-hint">Bot mengirim <code>lbj &lt;jumlah&gt;</code> ke channel, lalu menjawab pesan Blackjack Lucy dengan <strong>👊</strong> (hit) atau <strong>🛑</strong> (stand). Fitur ini khusus <strong>tier Premium</strong>.</div>
+                        ${isRegular ? '<div class="input-hint">🔒 Akun Reguler tidak dapat mengaktifkan Blackjack.</div>' : ''}
+                        <div class="card">
+                            <input type="hidden" name="blackjackPresent" value="true">
+                            <label>🃏 BLACKJACK</label>
+                            <div class="toggle-row">
+                                <span>Enable Blackjack</span>
+                                <input type="checkbox" name="blackjackEnabled" ${blackjack.enabled ? 'checked' : ''} ${disabled}>
+                            </div>
+                            <label>Channel ID</label>
+                            <input type="text" name="blackjackChannelId" value="${escapeHtml(blackjack.channelId || '')}" placeholder="Discord Channel ID" ${disabled}>
+                            <label>Jumlah Taruhan</label>
+                            <input type="text" name="blackjackAmount" value="${escapeHtml(blackjack.amount || '1000')}" placeholder="1000 atau all" ${disabled}>
+                            <div class="input-hint">Isi angka (contoh <code>250000</code>) untuk <code>lbj 250000</code>, atau <code>all</code> untuk <code>lbj all</code>.</div>
+                            <label>Cooldown Min / Max (detik)</label>
+                            <div class="row">
+                                <div class="col"><input type="number" min="0" name="blackjackCooldownMin" value="${cooldownMinSec}" placeholder="60" ${disabled}></div>
+                                <div class="col"><input type="number" min="0" name="blackjackCooldownMax" value="${cooldownMaxSec}" placeholder="120" ${disabled}></div>
+                            </div>
+                            <div class="input-hint">Jeda acak antar game setelah game selesai. Cooldown 0 = langsung game berikutnya.</div>
+                        </div>
+                    </div>
+                `;
+    }
+
     function renderSettingsTabs(context) {
         // Tab "Main" berisi kartu berbeda per halaman: Menu Utama (Multi Account)
         // di control panel, Profil Akun (Custom Commands) di halaman profil.
@@ -654,6 +708,9 @@ ${commandsMenuGroup}
                             <button type="button" class="settings-menu-item" data-menu-label="Lucy Daily" onclick="switchTab(event, 'tab-daily')">🗓️ Lucy Daily${badge(onBadge(context?.config?.settings?.daily))}${premiumBadge()}</button>
                             <button type="button" class="settings-menu-item" data-menu-label="Send Cookie" onclick="switchTab(event, 'tab-daily')">🍪 Send Cookie${badge(onBadge(context?.config?.settings?.cookie))}${premiumBadge()}</button>
                         </div>
+                        <div class="settings-menu-group"><span>Money</span>
+                            <button type="button" class="settings-menu-item" data-menu-label="Blackjack" onclick="switchTab(event, 'tab-money-blackjack')">🃏 Blackjack${badge(onBadge(context?.config?.settings?.blackjack))}${premiumBadge()}</button>
+                        </div>
                         <div class="settings-menu-group"><span>Sistem</span>
                             <button type="button" class="settings-menu-item" data-menu-label="Istirahat" onclick="switchTab(event, 'tab-rest')">😴 Istirahat</button>
                             <button type="button" class="settings-menu-item" data-menu-label="Debug Pesan" onclick="switchTab(event, 'tab-message-debug')">🔎 Debug Pesan</button>
@@ -665,9 +722,10 @@ ${commandsMenuGroup}
                         ${isProfilePage ? renderFixedCommandCard(context) : ''}
                         ${renderAdvancedSettings(context)}
                         ${renderLucySettings(context)}
+                        ${renderMoneySettings(context)}
                     </div>
         `;
     }
 
-    return { renderMainSettings, renderAdvancedSettings, renderLucySettings, renderLucyCommandCards, renderFixedCommandCard, renderMultiAccountCard, renderSettingsTabs };
+    return { renderMainSettings, renderAdvancedSettings, renderLucySettings, renderLucyCommandCards, renderFixedCommandCard, renderMultiAccountCard, renderMoneySettings, renderSettingsTabs };
 };

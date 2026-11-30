@@ -20,7 +20,7 @@ const toJsonValue = (value) => {
     }
 };
 
-module.exports = (state, configManager, emergencyHandler, loopManager, commandSender, voiceManager, adventureManager, boss2Manager, gemsManager, huntbot2Manager, monsterCatcherManager, dailyManager, cookieManager) => {
+module.exports = (state, configManager, emergencyHandler, loopManager, commandSender, voiceManager, adventureManager, boss2Manager, gemsManager, huntbot2Manager, monsterCatcherManager, dailyManager, cookieManager, blackjackManager) => {
     let lucyTeamAwaiting = false;
     let lucyTeamTimeout = null;
     const clearLucyTeamAwaiting = () => {
@@ -85,6 +85,9 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         try {
             if (msg.partial) msg = await msg.fetch();
             if (boss2Manager) await boss2Manager.handle(msg);
+            if (blackjackManager && typeof blackjackManager.handle === 'function') {
+                await blackjackManager.handle(msg);
+            }
             if (monsterCatcherManager && typeof monsterCatcherManager.handle === 'function') {
                 await monsterCatcherManager.handle(msg);
             }
@@ -115,6 +118,11 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
 
         // Boss2 menjadi satu-satunya jalur deteksi, Fight, dan konfirmasi tiket Guild.
         if (boss2Manager) await boss2Manager.handle(msg);
+
+        // Blackjack: pilih 👊/🛑 dari total kartu pada embed Lucy.
+        if (blackjackManager && typeof blackjackManager.handle === 'function') {
+            await blackjackManager.handle(msg);
+        }
 
         if (gemsManager) await gemsManager.handle(msg);
 
@@ -216,23 +224,16 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
 
     // Lucy (Boss2, Gems, Adventure, Custom Commands Lucy, Monster Catcher) berjalan via scheduler ini.
     setLucyFeatures(enabled) {
-        const settings = state.config.settings = state.config.settings || {};
-        settings.boss2 = { ...(settings.boss2 || {}), enabled };
-        settings.gems = { ...(settings.gems || {}), enabled };
-        settings.adventure = { ...(settings.adventure || {}), enabled };
-        settings.huntbot2 = { ...(settings.huntbot2 || {}), enabled };
-        settings.monsterCatcher = { ...(settings.monsterCatcher || {}), enabled };
-        settings.daily = { ...(settings.daily || {}), enabled };
-        settings.cookie = { ...(settings.cookie || {}), enabled };
         const otherCommands = Array.isArray(state.config.otherCommands) ? state.config.otherCommands : [];
-        otherCommands.forEach(command => { if (command) command.enabled = enabled; });
-        // Command tetap (lb/lh) ikut hidup/mati bersama fitur Lucy lainnya (satu unit).
-        if (state.config.fixedCommands) state.config.fixedCommands.enabled = enabled;
+        state.config.botStatus = state.config.botStatus || {};
+        state.config.botStatus.running = enabled;
+        state.config.botStatus.paused = !enabled;
         configManager.save();
 
         if (enabled) {
-            // Control Lucy start: lanjutkan akun yang terjeda emergency/timeout
-            // secara manual tanpa menunggu recovery linv otomatis.
+            // Control Lucy start hanya melanjutkan fitur yang ENABLED di config.
+            // Jangan memaksa flag enabled, supaya fitur yang dimatikan di
+            // dashboard (mis. Blackjack) tidak ikut berjalan.
             // resume() sudah memulai ulang semua slot (startAll), jadi jangan
             // memanggil startOtherCommand lagi agar command tidak terkirim ganda.
             if (typeof emergencyHandler?.resume === 'function') {
@@ -248,8 +249,13 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
             catch (error) { log.error(`${accountPrefix(state)}❌ Penjadwal Daily gagal dimulai: ${error.message}`); }
             try { cookieManager?.start?.(); }
             catch (error) { log.error(`${accountPrefix(state)}❌ Penjadwal Cookie gagal dimulai: ${error.message}`); }
+            try { blackjackManager?.start?.(); }
+            catch (error) { log.error(`${accountPrefix(state)}❌ Blackjack gagal dimulai: ${error.message}`); }
             log.success(`${accountPrefix(state)}▶️ Lucy start via Discord control.`);
         } else {
+            // Pause hanya menghentikan timer; flag enabled tetap seperti yang
+            // diatur user di dashboard agar start berikutnya melanjutkan fitur
+            // yang sama.
             adventureManager?.stop?.();
             otherCommands.forEach((_, index) => loopManager?.stopOtherCommand?.(index));
             loopManager?.stopOtherCommand?.(3); // unit lb+lh (satu unit)
@@ -259,6 +265,7 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
             monsterCatcherManager?.stop?.();
             dailyManager?.stop?.();
             cookieManager?.stop?.();
+            blackjackManager?.stop?.();
             log.warn(`${accountPrefix(state)}⏸️ Lucy pause via Discord control.`);
         }
     },

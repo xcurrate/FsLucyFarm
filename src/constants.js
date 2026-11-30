@@ -33,6 +33,14 @@ module.exports = {
             }
         }
     },
+    BLACKJACK_DEFAULTS: {
+        enabled: false,
+        channelId: '',
+        amount: '1000',
+        cooldownMinMs: 60000,
+        cooldownMaxMs: 120000,
+        premiumOnly: true
+    },
     GEMS_TIERS: {
         F: { main: ['57', '71', '78'], special: '85' },
         L: { main: ['56', '70', '77'], special: '84' },
@@ -90,7 +98,7 @@ module.exports = {
         fixedRegularMaxMs: 20000
     },
     // Fitur yang hanya boleh dinyalakan akun premium.
-    PREMIUM_ONLY_FEATURES: ['adventure', 'daily', 'cookie'],
+    PREMIUM_ONLY_FEATURES: ['adventure', 'daily', 'cookie', 'blackjack'],
     // Jeda setelah captcha terverifikasi sebelum loop lanjut (Monster Catcher & Huntbot2).
     // Reguler memakai jeda aman ini; premium lanjut tanpa jeda.
     CAPTCHA_RESUME_DELAY_MS: 10000,

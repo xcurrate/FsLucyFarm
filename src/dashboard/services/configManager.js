@@ -5,6 +5,7 @@ const { normalizeSettings: normalizeHuntbot2Settings } = require('../../managers
 const { normalizeMonsterCatcherSettings } = require('../../managers/monsterCatcher');
 const { normalizeDailySettings } = require('../../managers/daily');
 const { normalizeCookieSettings } = require('../../managers/cookie');
+const { normalizeBlackjackSettings } = require('../../managers/blackjack');
 const { normalizeSendCount } = require('../../utils');
 const { normalizeOtherCommands, normalizeFixedCommands, setSlotEnabled, lockFixedDelay } = require('../../managers/commandSlots');
 module.exports = function createConfigManager({ configPath, fileService, CONSTANTS }) {
@@ -72,6 +73,7 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
         config.settings.monsterCatcher = normalizeMonsterCatcherSettings(config.settings.monsterCatcher);
         config.settings.daily = normalizeDailySettings(config.settings.daily);
         config.settings.cookie = normalizeCookieSettings(config.settings.cookie);
+        config.settings.blackjack = normalizeBlackjackSettings(config.settings.blackjack);
         config.settings.rest = normalizeRestSettings(config.settings.rest);
         config.settings.adventure = config.settings.adventure || { enabled: false, channelId: '' };
         delete config.settings.adventure.guildId;
@@ -107,11 +109,17 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
         // dan channel command yang sudah diatur di halaman profil.
         const hasField = (key) => Object.prototype.hasOwnProperty.call(body, key);
 
+        const action = String(body.action || '');
         config.otherCommands = [0, 1, 2].map(index => {
             const current = config.otherCommands[index] || {};
             const slot = index + 1;
             const minMs = readSeconds(body[`other${slot}DelayMin`] ?? body[`other${slot}Delay`], current.delayMinMs ?? current.delayMs);
             const maxMs = readSeconds(body[`other${slot}DelayMax`] ?? body[`other${slot}Delay`], current.delayMaxMs ?? current.delayMinMs ?? current.delayMs);
+            const formPresent = hasField(`other${slot}Present`)
+                || hasField(`other${slot}Text`)
+                || hasField(`other${slot}Channel`);
+            const startAction = action === `otherCommandStart${slot}`;
+            const stopAction = action === `otherCommandStop${slot}`;
             return {
                 text: hasField(`other${slot}Text`) ? String(body[`other${slot}Text`] || '').trim() : (current.text ?? ''),
                 delayMs: Math.min(minMs, maxMs),
@@ -119,7 +127,13 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
                 delayMaxMs: Math.max(minMs, maxMs),
                 count: normalizeSendCount(body[`other${slot}Count`], normalizeSendCount(current.count)),
                 channelId: hasField(`other${slot}Channel`) ? String(body[`other${slot}Channel`] || '').trim() : (current.channelId ?? ''),
-                enabled: current.enabled === true
+                enabled: startAction
+                    ? true
+                    : stopAction
+                        ? false
+                        : formPresent
+                            ? this.toBool(body[`other${slot}Enabled`])
+                            : current.enabled === true
             };
         });
 
@@ -129,6 +143,7 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
         const configCount = normalizeSendCount(body.other4Count, normalizeSendCount(previousFixed.count));
         const min4 = readSeconds(body.other4DelayMin ?? body.other4Delay, previousFixed.delayMinMs ?? previousFixed.delayMs);
         const max4 = readSeconds(body.other4DelayMax ?? body.other4Delay, previousFixed.delayMaxMs ?? previousFixed.delayMinMs ?? previousFixed.delayMs);
+        const fixedFormPresent = hasField('other4Present') || hasField('other4Channel');
         config.fixedCommands = {
             delayMs: Math.min(min4, max4),
             delayMinMs: Math.min(min4, max4),
@@ -137,7 +152,13 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
             channelId: hasField('other4Channel')
                 ? String(body.other4Channel || '').trim()
                 : String(previousFixed.channelId || ''),
-            enabled: previousFixed.enabled === true
+            enabled: action === 'otherCommandStart4'
+                ? true
+                : action === 'otherCommandStop4'
+                    ? false
+                    : fixedFormPresent
+                        ? this.toBool(body.other4Enabled)
+                        : previousFixed.enabled === true
         };
 
         config.settings.lucyControl = {
@@ -209,7 +230,17 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
             }
         });
 
-        config.settings.adventure.channelId = String(body.adventureChannelId || '').trim();
+        const previousAdventure = config.settings.adventure || {};
+        const adventureFormPresent = hasField('adventurePresent') || hasField('adventureChannelId');
+        config.settings.adventure = {
+            ...previousAdventure,
+            channelId: hasField('adventureChannelId')
+                ? String(body.adventureChannelId || '').trim()
+                : String(previousAdventure.channelId || ''),
+            enabled: adventureFormPresent
+                ? this.toBool(body.adventureEnabled)
+                : previousAdventure.enabled === true
+        };
 
         config.settings.messageDebug.enabled = this.toBool(body.messageDebugEnabled);
         config.settings.messageDebug.targetId = String(body.messageDebugTargetId || '').trim();
@@ -254,6 +285,31 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
             targetId: String(body.cookieTargetId || '').trim(),
             ping: cookiePingMode ? cookiePingMode === 'ping' : config.settings.cookie?.ping === true,
             command: String(body.cookieCommand || '').trim() || 'lucy rep'
+        });
+
+        // Checkbox yang tidak dicentang tidak dikirim, jadi form Blackjack
+        // menandai dirinya lewat `blackjackPresent`.
+        const previousBlackjack = config.settings.blackjack || {};
+        const blackjackFormPresent = hasField('blackjackPresent')
+            || hasField('blackjackEnabled')
+            || hasField('blackjackChannelId')
+            || hasField('blackjackAmount')
+            || hasField('blackjackCooldownMin')
+            || hasField('blackjackCooldownMax');
+        config.settings.blackjack = normalizeBlackjackSettings({
+            ...previousBlackjack,
+            enabled: blackjackFormPresent ? this.toBool(body.blackjackEnabled) : previousBlackjack.enabled,
+            channelId: hasField('blackjackChannelId')
+                ? String(body.blackjackChannelId || '').trim()
+                : previousBlackjack.channelId,
+            amount: hasField('blackjackAmount') ? body.blackjackAmount : previousBlackjack.amount,
+            cooldownMinMs: hasField('blackjackCooldownMin')
+                ? this.toInt(body.blackjackCooldownMin, Math.floor((previousBlackjack.cooldownMinMs || 0) / 1000)) * 1000
+                : previousBlackjack.cooldownMinMs,
+            cooldownMaxMs: hasField('blackjackCooldownMax')
+                ? this.toInt(body.blackjackCooldownMax, Math.floor((previousBlackjack.cooldownMaxMs || 0) / 1000)) * 1000
+                : previousBlackjack.cooldownMaxMs,
+            premiumOnly: previousBlackjack.premiumOnly !== false
         });
 
         return config;
