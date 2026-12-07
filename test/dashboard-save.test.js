@@ -235,13 +235,15 @@ test('POST /save persists Lucy Discord control and the dashboard renders the Luc
                 ctrlStart: 'wcash',
                 lucyCtrlStart: 'lgo',
                 lucyCtrlPause: 'lstop',
-                lucyCtrlAllowIds: '111, 222'
+                lucyCtrlAllowIds: '111, 222',
+                lucyCtrlDynamicPresent: 'true',
+                lucyCtrlDynamicChannel: 'on'
             })
         });
 
         assert.equal(response.status, 200);
         const savedConfig = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
-        assert.deepEqual(savedConfig.settings.lucyControl, { start: 'lgo', pause: 'lstop', allowIds: ['111', '222'] });
+        assert.deepEqual(savedConfig.settings.lucyControl, { start: 'lgo', pause: 'lstop', allowIds: ['111', '222'], dynamicChannel: true });
         assert.equal(savedConfig.settings.control, undefined);
 
         const page = await (await fetch(url, { headers: { Authorization: authHeader() } })).text();
@@ -270,6 +272,28 @@ test('POST /save persists Lucy Discord control and the dashboard renders the Luc
         assert.doesNotMatch(page, /name="bossEnabled"/);
         assert.doesNotMatch(page, /name="captchaPrimary"/);
         assert.doesNotMatch(page, /name="twoCaptchaKey"/);
+    });
+});
+
+test('POST /save can disable the dynamic grinding channel toggle', async () => {
+    await withDashboard(async (url, baseDir) => {
+        const response = await fetch(`${url}/save`, {
+            method: 'POST',
+            headers: {
+                Authorization: authHeader(),
+                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                Accept: 'application/json'
+            },
+            body: new URLSearchParams({
+                action: 'save',
+                lucyCtrlStart: 'lucy start',
+                lucyCtrlPause: 'lucy pause',
+                lucyCtrlDynamicPresent: 'true'
+            })
+        });
+        assert.equal(response.status, 200);
+        const saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.lucyControl.dynamicChannel, false);
     });
 });
 

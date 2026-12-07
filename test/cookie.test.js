@@ -68,7 +68,7 @@ test('runNow uses ping format and falls back to the last command channel', async
     assert.equal(await paused.manager.runNow(), false);
 });
 
-test('start sends cookie once at startup then schedules 00:00 WIB', async () => {
+test('start sends cookie once at startup then schedules 00:05 WIB', async () => {
     const { manager, sent, state } = setup();
     assert.equal(manager.start(), true);
     assert.ok(state.cookie.timer);

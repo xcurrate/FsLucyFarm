@@ -177,6 +177,16 @@ const getPrimaryCommandChannelId = (config = {}) => {
     return channelOf(fixed);
 };
 
+// Channel efektif untuk command utama grinding (Custom Commands + lb/lh):
+// channel dinamis dari Kontrol Lucy (state.dynamicChannelId) menimpa channel
+// config selama sesi. Fitur lain (Gems/Adventure/Huntbot2/Boss2) tidak memakai ini.
+const resolveCommandChannel = (state, command) => {
+    const dynamicEnabled = state?.config?.settings?.lucyControl?.dynamicChannel === true;
+    const dynamic = dynamicEnabled ? String(state?.dynamicChannelId || '').trim() : '';
+    if (dynamic) return dynamic;
+    return String(command?.channelId || '').trim();
+};
+
 module.exports = {
     CUSTOM_SLOT_COUNT,
     TOTAL_SLOT_COUNT,
@@ -190,6 +200,7 @@ module.exports = {
     getCommandSlots,
     getCommandSlot,
     getPrimaryCommandChannelId,
+    resolveCommandChannel,
     setSlotEnabled,
     resolveDelayMs
 };
