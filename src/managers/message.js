@@ -84,6 +84,9 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         if (!state.client?.isReady()) return;
         try {
             if (msg.partial) msg = await msg.fetch();
+            // Adventure diproses lebih dulu: klik tombol harus secepat mungkin,
+            // jangan tertahan handler lain yang mungkin melakukan kerja berat.
+            if (adventureManager) await adventureManager.handle(msg);
             if (boss2Manager) await boss2Manager.handle(msg);
             if (blackjackManager && typeof blackjackManager.handle === 'function') {
                 await blackjackManager.handle(msg);
@@ -104,6 +107,9 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         handleLucyTeamDebug(msg);
         this.captureMessageDebug(msg);
 
+        // Adventure diproses lebih dulu agar klik tombol tidak tertahan handler lain.
+        if (adventureManager) await adventureManager.handle(msg);
+
         // Monster Catcher: mendeteksi sensor dan respons DM dari Bot Lucy.
         if (monsterCatcherManager && typeof monsterCatcherManager.handle === 'function') {
             await monsterCatcherManager.handle(msg);
@@ -112,9 +118,6 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
             await huntbot2Manager.handle(msg);
         }
         await this.handleControlCommands(msg);
-
-        // Adventure adalah automasi mandiri.
-        if (adventureManager) await adventureManager.handle(msg);
 
         // Boss2 menjadi satu-satunya jalur deteksi, Fight, dan konfirmasi tiket Guild.
         if (boss2Manager) await boss2Manager.handle(msg);
