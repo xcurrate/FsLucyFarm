@@ -598,6 +598,8 @@ ${renderRestSettings(config.settings?.rest)}
                             </div>
                             <label>Channel ID</label>
                             <input type="text" name="voiceChannelId" value="${escapeHtml(voice.channelId || '')}" placeholder="Discord Voice Channel ID">
+                            <div class="toggle-row"><span>Self Mute saat join</span><input type="checkbox" name="voiceSelfMute" ${voice.selfMute !== false ? 'checked' : ''}></div>
+                            <div class="toggle-row"><span>Self Deafen saat join</span><input type="checkbox" name="voiceSelfDeaf" ${voice.selfDeaf === true ? 'checked' : ''}></div>
                             <div class="input-hint">Tombol JOIN VOICE di atas otomatis bergabung ke channel ini. Akun akan kembali bergabung saat restart jika Auto Join aktif.</div>
                         </div>
                     </div>

@@ -172,8 +172,12 @@ module.exports = function createDailyManager(state, configManager, commandSender
 
             if (!state.daily.startupSent) {
                 state.daily.startupSent = true;
-                log.info(prefix() + 'Rutinitas startup: mengirim command daily ke channel ' + channelId + '.');
-                runDaily({ reason: 'startup' }).catch(error => log.error(prefix() + 'Aksi daily startup gagal: ' + (error.message || error)));
+                if (cfg.lastRunDate === wibDateKey()) {
+                    log.info(prefix() + `Rutinitas startup dilewati: daily sudah dijalankan hari ini (${cfg.lastRunDate}).`);
+                } else {
+                    log.info(prefix() + 'Rutinitas startup: mengirim command daily ke channel ' + channelId + '.');
+                    runDaily({ reason: 'startup' }).catch(error => log.error(prefix() + 'Aksi daily startup gagal: ' + (error.message || error)));
+                }
             }
             scheduleNext();
             return true;

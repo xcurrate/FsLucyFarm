@@ -205,6 +205,9 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
 
         // --- 🔊 FITUR BARU: JOIN VC ---
         if (text.startsWith("vjoin ")) {
+            // Hanya akun yang mengirim perintah yang boleh join. Tanpa cek ini,
+            // semua akun lain yang melihat pesan A ikut join ke channel yang sama.
+            if (!isSelf) return;
             const args = text.split(" ");
             const channelId = args[1];
 
@@ -229,11 +232,19 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
 
         // --- 🔇 FITUR BARU: LEAVE VC ---
         if (text === "vleave") {
+            // Sama seperti vjoin: hanya akun yang mengirim perintah yang keluar.
+            if (!isSelf) return;
             try {
-                if (!msg.guildId || !voiceManager) return;
+                if (!voiceManager) return;
 
-                if (voiceManager.leave(msg.guildId)) {
-                    log.info(`${accountPrefix(state)}🔇 Keluar dari VC di server ${msg.guild?.name || msg.guildId}`);
+                // Jangan syaratkan msg.guildId: vleave bisa dikirim dari DM atau
+                // guild lain. leaveCurrent() mencari koneksi akun ini.
+                const left = typeof voiceManager.leaveCurrent === 'function'
+                    ? voiceManager.leaveCurrent()
+                    : (msg.guildId ? voiceManager.leave(msg.guildId) : false);
+
+                if (left) {
+                    log.info(`${accountPrefix(state)}🔇 Keluar dari VC (${msg.guild?.name || msg.guildId || 'DM'})`);
                     msg.react("👋").catch(()=>{});
                 } else {
                     msg.react("❓").catch(()=>{});

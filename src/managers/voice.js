@@ -9,14 +9,23 @@ module.exports = (state, configManager) => ({
         const voice = state.config.settings?.voice || {};
         return {
             enabled: voice.enabled === true,
-            channelId: voice.channelId ? String(voice.channelId).trim() : ''
+            channelId: voice.channelId ? String(voice.channelId).trim() : '',
+            selfMute: voice.selfMute !== false,
+            selfDeaf: voice.selfDeaf === true
         };
     },
 
     ensureConfig() {
         state.config.settings = state.config.settings || {};
-        state.config.settings.voice = state.config.settings.voice || { enabled: false, channelId: '' };
+        state.config.settings.voice = state.config.settings.voice || { enabled: false, channelId: '', selfMute: true, selfDeaf: false };
+        if (state.config.settings.voice.selfMute === undefined) state.config.settings.voice.selfMute = true;
+        if (state.config.settings.voice.selfDeaf === undefined) state.config.settings.voice.selfDeaf = false;
         return state.config.settings.voice;
+    },
+
+    buildJoinOptions() {
+        const { selfMute, selfDeaf } = this.getSettings();
+        return { selfMute, selfDeaf };
     },
 
     isVoiceChannel(channel) {
@@ -64,12 +73,12 @@ module.exports = (state, configManager) => ({
             channelId: voiceChannel.id,
             guildId: voiceChannel.guild.id,
             adapterCreator: voiceChannel.guild.voiceAdapterCreator,
-            selfDeaf: true,
-            selfMute: true,
+            ...this.buildJoinOptions(),
             group
         });
 
         state.lastVoiceChannelId = voiceChannel.id;
+        state.lastVoiceGuildId = voiceChannel.guild.id;
 
         if (persist) {
             const voiceConfig = this.ensureConfig();
@@ -99,7 +108,29 @@ module.exports = (state, configManager) => ({
         const connection = getVoiceConnection(guildId, state.accountId || 'default');
         if (!connection) return false;
         connection.destroy();
+        state.lastVoiceChannelId = null;
+        state.lastVoiceGuildId = null;
         return true;
+    },
+
+    // vleave bisa dikirim dari DM / guild lain. Cari koneksi grup akun ini di
+    // guild terakhir yang dipakai, lalu di semua guild yang di-cache.
+    leaveCurrent() {
+        const group = state.accountId || 'default';
+        const guildIds = [];
+        if (state.lastVoiceGuildId) guildIds.push(state.lastVoiceGuildId);
+        const guilds = state.client?.guilds?.cache;
+        if (guilds) guilds.forEach(guild => { if (!guildIds.includes(guild.id)) guildIds.push(guild.id); });
+        for (const guildId of guildIds) {
+            const connection = getVoiceConnection(guildId, group);
+            if (connection) {
+                connection.destroy();
+                state.lastVoiceChannelId = null;
+                state.lastVoiceGuildId = null;
+                return true;
+            }
+        }
+        return false;
     },
 
     leaveAllCachedGuilds() {
