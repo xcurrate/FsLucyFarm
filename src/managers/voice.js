@@ -1,8 +1,18 @@
-const { joinVoiceChannel, getVoiceConnection } = require('@discordjs/voice');
+const { joinVoiceChannel, getVoiceConnection, VoiceConnectionStatus } = require('@discordjs/voice');
 const log = require('../../logger');
 const { accountPrefix } = require('../utils');
 
 const VOICE_CHANNEL_TYPES = new Set(['GUILD_VOICE', 'GUILD_STAGE_VOICE', 2, 13]);
+
+// True bila watchdog harus join ulang: akun masih menginginkan VC tetapi
+// koneksinya hilang / destroyed / disconnected.
+const shouldRejoinVoice = (state, connection) => {
+    if (!state.voiceWantedChannelId) return false;
+    if (!state.client?.isReady?.()) return false;
+    if (!connection) return true;
+    const status = connection.state?.status;
+    return status === VoiceConnectionStatus.Disconnected || status === VoiceConnectionStatus.Destroyed;
+};
 
 module.exports = (state, configManager) => ({
     getSettings() {
@@ -64,7 +74,13 @@ module.exports = (state, configManager) => ({
 
         const group = state.accountId || 'default';
         const existingConnection = getVoiceConnection(voiceChannel.guild.id, group);
-        if (existingConnection && state.lastVoiceChannelId === voiceChannel.id) {
+        const existingAlive = existingConnection
+            && existingConnection.state.status !== VoiceConnectionStatus.Disconnected
+            && existingConnection.state.status !== VoiceConnectionStatus.Destroyed;
+        if (existingConnection && existingAlive && state.lastVoiceChannelId === voiceChannel.id) {
+            state.voiceWantedChannelId = voiceChannel.id;
+            state.voiceWantedGuildId = voiceChannel.guild.id;
+            this.startVoiceWatchdog();
             return { connection: existingConnection, voiceChannel };
         }
         if (existingConnection) existingConnection.destroy();
@@ -76,9 +92,19 @@ module.exports = (state, configManager) => ({
             ...this.buildJoinOptions(),
             group
         });
+        connection.on('stateChange', (oldState, newState) => {
+            log.info(`${accountPrefix(state)}🔊 Voice state: ${oldState.status} -> ${newState.status}`);
+        });
+        connection.on('error', error => {
+            log.warn(`${accountPrefix(state)}🔊 Voice error: ${error.message}`);
+        });
 
         state.lastVoiceChannelId = voiceChannel.id;
         state.lastVoiceGuildId = voiceChannel.guild.id;
+        // Target untuk watchdog: kalau koneksi putus diam-diam, join ulang.
+        state.voiceWantedChannelId = voiceChannel.id;
+        state.voiceWantedGuildId = voiceChannel.guild.id;
+        this.startVoiceWatchdog();
 
         if (persist) {
             const voiceConfig = this.ensureConfig();
@@ -104,12 +130,42 @@ module.exports = (state, configManager) => ({
         return this.join(channelId, { persist: false, source });
     },
 
+    // Koneksi voice bisa putus diam-diam (tanpa vleave). Watchdog ini join ulang
+    // ke channel terakhir yang diminta selama akun masih menginginkannya.
+    startVoiceWatchdog() {
+        if (state.voiceWatchdog) return;
+        state.voiceWatchdog = setInterval(() => {
+            if (!state.voiceWantedChannelId || !state.client?.isReady()) return;
+            const group = state.accountId || 'default';
+            const connection = getVoiceConnection(state.voiceWantedGuildId, group);
+            if (!shouldRejoinVoice(state, connection)) return;
+            log.warn(`${accountPrefix(state)}🔊 Koneksi voice terputus; mencoba join ulang...`);
+            this.join(state.voiceWantedChannelId, { persist: false, source: 'watchdog' })
+                .catch(error => log.error(`${accountPrefix(state)}Gagal join ulang VC: ${error.message}`));
+        }, 30000);
+        if (typeof state.voiceWatchdog.unref === 'function') state.voiceWatchdog.unref();
+    },
+
+    stopVoiceWatchdog() {
+        if (state.voiceWatchdog) clearInterval(state.voiceWatchdog);
+        state.voiceWatchdog = null;
+        state.voiceWantedChannelId = null;
+        state.voiceWantedGuildId = null;
+    },
+
+    rejoinWanted() {
+        if (!state.voiceWantedChannelId) return null;
+        return this.join(state.voiceWantedChannelId, { persist: false, source: 'reconnect' });
+    },
+
     leave(guildId) {
         const connection = getVoiceConnection(guildId, state.accountId || 'default');
         if (!connection) return false;
         connection.destroy();
         state.lastVoiceChannelId = null;
         state.lastVoiceGuildId = null;
+        state.voiceWantedChannelId = null;
+        state.voiceWantedGuildId = null;
         return true;
     },
 
@@ -127,6 +183,8 @@ module.exports = (state, configManager) => ({
                 connection.destroy();
                 state.lastVoiceChannelId = null;
                 state.lastVoiceGuildId = null;
+                state.voiceWantedChannelId = null;
+                state.voiceWantedGuildId = null;
                 return true;
             }
         }
@@ -144,3 +202,5 @@ module.exports = (state, configManager) => ({
         return count;
     }
 });
+
+module.exports.shouldRejoinVoice = shouldRejoinVoice;

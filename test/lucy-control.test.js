@@ -189,3 +189,16 @@ test('Lucy pause keeps enabled flags with the real loop manager', async () => {
     assert.equal(state.config.fixedCommands.enabled, true);
     assert.deepEqual(state.config.botStatus, { running: false, paused: true });
 });
+
+test('Lucy start dari author yang tidak diizinkan tidak resume', async () => {
+    const { state, calls, send } = createHarness({ allowIds: ['allowed'] });
+    await send('lucy start', 'stranger');
+    assert.ok(!calls.includes('emergencyResume'));
+    assert.deepEqual(state.config.botStatus, { running: false, paused: true });
+});
+
+test('Lucy start dari author di allowIds resume', async () => {
+    const { calls, send } = createHarness({ allowIds: ['allowed'] });
+    await send('lucy start', 'allowed');
+    assert.ok(calls.includes('emergencyResume'));
+});

@@ -2,10 +2,38 @@ const { Client } = require('discord.js-selfbot-v13');
 const log = require('../../logger');
 const { accountPrefix } = require('../utils');
 const statsService = require('../services/stats');
+const CONSTANTS = require('../constants');
 
 const WATCHDOG_MS = 60_000;
 const STALE_MS = 120_000;
 const RETRY_MS = 300_000;
+const GATEWAY_STALE_MS = 180_000;
+const GATEWAY_ACTIVE_WINDOW_MS = 10 * 60_000;
+
+// True bila client "ready" tapi tidak ada event Discord sama sekali saat
+// grinding aktif (indikasi gateway zombie: pesan Lucy tidak masuk, voice putus).
+const shouldRestartGateway = (state, now = Date.now()) => {
+    if (state.clientDeleted) return false;
+    if (state.client?.isReady?.() !== true) return false;
+    const status = state.config?.botStatus || {};
+    if (status.running !== true || status.paused === true) return false;
+    const lastCommand = Number(state.lastLucyCommandAt) || 0;
+    if (!lastCommand || now - lastCommand > GATEWAY_ACTIVE_WINDOW_MS) return false;
+    const lastEvent = Number(state.clientLastEventAt) || Number(state.clientReadyAt) || 0;
+    return lastEvent > 0 && now - lastEvent > GATEWAY_STALE_MS;
+};
+
+// Probe linv sudah dikirim >60s tapi tidak ada event Discord sejak probe:
+// event stream macet (pesan Lucy tidak masuk) meski client "ready".
+const shouldRestartForRecovery = (state, now = Date.now()) => {
+    if (state.clientDeleted) return false;
+    if (state.client?.isReady?.() !== true) return false;
+    if (!state.emergencyRecoveryActive) return false;
+    const pending = state.emergencyRecoveryPending;
+    if (!pending?.requestedAt) return false;
+    const lastEvent = Number(state.clientLastEventAt) || 0;
+    return lastEvent < Number(pending.requestedAt) && now - Number(pending.requestedAt) > 60_000;
+};
 
 // True bila client perlu di-login ulang (belum ada / tidak ready terlalu lama).
 const shouldReconnect = (state, now = Date.now()) => {
@@ -24,12 +52,22 @@ const maskToken = (token) => {
 
 const classifyLoginError = (error = {}) => {
     const status = Number(error.status) || 0;
-    if (status === 401) return 'token invalid/expired (401)';
+    const code = String(error.code || '').toUpperCase();
+    const message = String(error.message || '').toLowerCase();
+    if (
+        status === 401 ||
+        code === 'TOKEN_INVALID' ||
+        code === '40001' ||
+        message.includes('invalid token') ||
+        message.includes('unauthorized')
+    ) {
+        return 'token invalid/expired — regenerate the token';
+    }
     if (status === 403) return 'forbidden (403)';
     if (status === 429) return 'rate limited (429)';
     if (status >= 500) return `Discord server error (${status})`;
-    if (['ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNRESET'].includes(error.code)) {
-        return `network (${error.code})`;
+    if (['ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNRESET'].includes(code)) {
+        return `network (${code})`;
     }
     return 'unknown';
 };
@@ -67,8 +105,10 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
 
         state.client.on('ready', () => {
             state.clientReadyAt = Date.now();
+            state.clientLastEventAt = Date.now();
             state.accountUsername = state.client.user.tag || state.client.user.username || '';
             log.success(`${accountPrefix(state)}✅ Login Sukses: ${state.client.user.tag}`);
+            log.info(`${accountPrefix(state)}🧩 Build: ${CONSTANTS.BUILD_TAG || 'unknown'}`);
 
             state.config.botStatus = state.config.botStatus || { running: false, paused: true };
             if (typeof state.config.botStatus.running !== 'boolean') state.config.botStatus.running = false;
@@ -78,6 +118,13 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
 
             if (voiceManager && state.config.botStatus?.running === true && state.config.botStatus?.paused !== true) {
                 voiceManager.joinConfigured('restart').catch(err => log.error(`${accountPrefix(state)}❌ Auto Join VC gagal: ${err.message}`));
+            }
+            // Rejoin VC yang sebelumnya diminta (mis. vjoin) setelah reconnect.
+            if (voiceManager && typeof voiceManager.rejoinWanted === 'function') {
+                const rejoin = voiceManager.rejoinWanted();
+                if (rejoin && typeof rejoin.catch === 'function') {
+                    rejoin.catch(err => log.error(`${accountPrefix(state)}❌ Rejoin VC gagal: ${err.message}`));
+                }
             }
 
             // Rutinitas setiap bot baru startup: Huntbot2 mengirim lhb ke channel
@@ -101,8 +148,21 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
             }
         });
 
-        state.client.on('messageCreate', (msg) => messageHandler.handle(msg));
-        state.client.on('messageUpdate', (_oldMsg, newMsg) => messageHandler.handleUpdate(newMsg));
+        state.client.on('messageCreate', (msg) => {
+            state.clientLastEventAt = Date.now();
+            messageHandler.handle(msg);
+        });
+        state.client.on('messageUpdate', (_oldMsg, newMsg) => {
+            state.clientLastEventAt = Date.now();
+            messageHandler.handleUpdate(newMsg);
+        });
+
+        if (state.client.ws?.on) {
+            state.client.ws.on('shardDisconnect', (event, id) => log.warn(`${accountPrefix(state)}🔌 Shard ${id} disconnect code=${event?.code ?? '-'} reason=${event?.reason || '-'}`));
+            state.client.ws.on('shardResume', (id, replayed) => log.info(`${accountPrefix(state)}🔌 Shard ${id} resume replayed=${replayed}`));
+            state.client.ws.on('shardReconnect', id => log.warn(`${accountPrefix(state)}🔌 Shard ${id} reconnect`));
+            state.client.ws.on('shardError', (error, id) => log.warn(`${accountPrefix(state)}🔌 Shard ${id} error: ${error?.message || error}`));
+        }
 
         if (state.activeToken && state.activeToken.length > 20) {
             state.client.login(state.activeToken).catch(e => {
@@ -123,13 +183,34 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
         if (state.clientWatchdog) return;
         state.clientWatchdog = setInterval(() => {
             if (state.clientDeleted) return;
-            if (!shouldReconnect(state)) return;
-            log.warn(`${accountPrefix(state)}🔄 Sesi Discord tidak ready; login ulang otomatis...`);
-            state.clientNextReconnectAt = Date.now() + RETRY_MS;
-            try {
-                this.initialize();
-            } catch (error) {
-                log.error(`${accountPrefix(state)}❌ Login ulang otomatis gagal: ${error.message}`);
+            if (shouldReconnect(state)) {
+                log.warn(`${accountPrefix(state)}🔄 Sesi Discord tidak ready; login ulang otomatis...`);
+                state.clientNextReconnectAt = Date.now() + RETRY_MS;
+                try {
+                    this.initialize();
+                } catch (error) {
+                    log.error(`${accountPrefix(state)}❌ Login ulang otomatis gagal: ${error.message}`);
+                }
+                return;
+            }
+            if (shouldRestartGateway(state, Date.now())) {
+                log.warn(`${accountPrefix(state)}🔄 Tidak ada event Discord >3 menit saat grinding aktif; restart sesi (kemungkinan gateway zombie)...`);
+                state.clientNextReconnectAt = Date.now() + RETRY_MS;
+                try {
+                    this.initialize();
+                } catch (error) {
+                    log.error(`${accountPrefix(state)}❌ Restart sesi (gateway) gagal: ${error.message}`);
+                }
+                return;
+            }
+            if (shouldRestartForRecovery(state, Date.now())) {
+                log.warn(`${accountPrefix(state)}🔄 Probe linv tidak dibalas & tidak ada event Discord >60s; restart sesi...`);
+                state.clientNextReconnectAt = Date.now() + RETRY_MS;
+                try {
+                    this.initialize();
+                } catch (error) {
+                    log.error(`${accountPrefix(state)}❌ Restart sesi (recovery) gagal: ${error.message}`);
+                }
             }
         }, WATCHDOG_MS);
         if (typeof state.clientWatchdog.unref === 'function') state.clientWatchdog.unref();
@@ -151,3 +232,7 @@ module.exports.shouldReconnect = shouldReconnect;
 module.exports.maskToken = maskToken;
 module.exports.classifyLoginError = classifyLoginError;
 module.exports.describeDiscordError = describeDiscordError;
+
+module.exports.shouldRestartGateway = shouldRestartGateway;
+
+module.exports.shouldRestartForRecovery = shouldRestartForRecovery;

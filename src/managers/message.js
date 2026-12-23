@@ -177,6 +177,12 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         if (text && typeof configManager.getLucyControlCommands === 'function') {
             const lucy = configManager.getLucyControlCommands();
             const isLucyController = isSelf || lucy.allowIds.includes(msg.author.id);
+            if (text === lucy.startCmd || text === lucy.pauseCmd) {
+                log.info(`${accountPrefix(state)}🎮 Control cmd "${text}" author=${msg.author.id} self=${isSelf} allowed=${isLucyController} ch=${msg.channel?.id || msg.channelId || '-'} startCmd="${lucy.startCmd}" allowIds=[${lucy.allowIds.join(',')}]`);
+                if (!isLucyController) {
+                    log.warn(`${accountPrefix(state)}⚠️ Control cmd diabaikan: author ${msg.author.id} tidak ada di allowIds.`);
+                }
+            }
             if (isLucyController && (text === lucy.startCmd || text === lucy.pauseCmd)) {
                 const starting = text === lucy.startCmd;
                 if (starting) {
@@ -291,6 +297,9 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
             // yang sama. Gunakan stopAll() (hanya membersihkan timer) — JANGAN
             // stopOtherCommand(), karena itu adalah aksi STOP eksplisit yang
             // menonaktifkan slot (enabled=false) dan membuat toggle mati.
+            if (state.dynamicChannelId) {
+                log.info(`${accountPrefix(state)}📍 Channel dinamis tetap: ${state.dynamicChannelId} (pause tidak mengubah binding).`);
+            }
             adventureManager?.stop?.();
             loopManager?.stopAll?.();
             boss2Manager?.stop?.();

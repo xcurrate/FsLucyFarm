@@ -218,7 +218,7 @@ test('fetch member fallback membatalkan timeout saat nickname belum cache', asyn
         await sender.send('!minta', 'Other Command 1', 'c1');
 
         ctx.emit(ctx.lucyMsg({
-            content: '**🌱 | neo**, hunt diperkuat oleh ...',
+            content: '**🌱 | neo**, halo semua',
             guild: { members: { fetch: async () => ({ displayName: 'neo' }) } }
         }));
         await wait(30);
@@ -240,6 +240,112 @@ test('global display name membatalkan timeout', async () => {
         ctx.emit(ctx.lucyMsg({ content: '**🌱 | neo**, hunt diperkuat oleh ...' }));
         await wait(20);
         assert.equal(state.lucyResponseTimeout, null);
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('nama in-game "neo" cocok longgar dengan username nnneozen', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    state.client.user.username = 'nnneozen';
+    state.client.user.tag = 'nnneozen#0001';
+    state.accountUsername = 'nnneozen';
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.ok(state.lucyResponseTimeout, 'timeout armed');
+
+        ctx.emit(ctx.lucyMsg({ content: '**🌱 | neo**, hunt diperkuat oleh ...' }));
+        await wait(20);
+        assert.equal(state.lucyResponseTimeout, null, 'nama in-game cocok longgar');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('pesan Lucy kosong tidak membatalkan timeout dan tidak error', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.ok(state.lucyResponseTimeout, 'timeout armed');
+
+        ctx.emit(ctx.lucyMsg({ content: '' }));
+        await wait(20);
+        assert.ok(state.lucyResponseTimeout, 'timeout tetap aktif untuk pesan kosong');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('getOwnServerUsername tidak menghasilkan duplikat', () => {
+    const ctx = createSender();
+    ctx.state.client.user.username = 'nnneozen';
+    ctx.state.client.user.tag = 'nnneozen#0001';
+    ctx.state.accountUsername = 'nnneozen';
+    const names = ctx.sender.getOwnServerUsername({});
+    assert.equal(new Set(names).size, names.length);
+});
+
+test('teks Lucy di components (type 10) membatalkan timeout', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.ok(state.lucyResponseTimeout, 'timeout armed');
+
+        ctx.emit(ctx.lucyMsg({
+            content: '',
+            components: [{ type: 17, components: [{ type: 10, content: '**🌱 | Tester**, hunt diperkuat ...' }] }]
+        }));
+        await wait(20);
+        assert.equal(state.lucyResponseTimeout, null, 'teks components membatalkan timeout');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('pesan matchmaking Lucy tanpa nama membatalkan timeout', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.ok(state.lucyResponseTimeout, 'timeout armed');
+
+        ctx.emit(ctx.lucyMsg({ content: '## ⚔️ mencari lawan... -# mencari lawan yang sepadan untuk **sekian, terimakasih** **tim kamu** • lv.82' }));
+        await wait(20);
+        assert.equal(state.lucyResponseTimeout, null, 'pola matchmaking membatalkan timeout');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('timeout dibatalkan via REST jika balasan Lucy ada di channel', async () => {
+    const ctx = createSender({ timeoutMs: 200 });
+    const { state, sender, restore } = ctx;
+    const channel = state.client.channels.cache.get('c1');
+    channel.messages = {
+        fetch: async () => new Map([
+            ['m1', {
+                id: 'm1',
+                author: { id: LUCY_ID },
+                createdTimestamp: Date.now(),
+                content: '**🌱 | Tester**, hunt diperkuat oleh ...',
+                embeds: [],
+                components: []
+            }]
+        ])
+    };
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        await wait(350);
+        assert.equal(state.lucyResponseTimeout, null);
+        assert.equal(ctx.pausedReason, null, 'tidak pause karena balasan ditemukan via REST');
     } finally {
         if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
         restore();

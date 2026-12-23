@@ -691,6 +691,8 @@ ${renderRestSettings(config.settings?.rest)}
         const onBadge = (settings) => settings?.enabled ? 'ON' : '';
         // Penanda fitur premium-only agar akun Reguler tahu fitur terkunci.
         const isRegularTier = String(context?.config?.accountTier || '').toLowerCase() === 'regular';
+        const buildTag = String(context?.buildTag || '').trim() || 'unknown';
+        const appVersion = String(context?.appVersion || '').trim();
         const premiumBadge = () => isRegularTier ? ' <span class="badge">🔒 Premium</span>' : '';
         const commandsMenuGroup = isProfilePage
             ? `<div class="settings-menu-group"><span>Commands Lucy</span>
@@ -731,6 +733,7 @@ ${commandsMenuGroup}
                             <button type="button" class="settings-menu-item" data-menu-label="Istirahat" onclick="switchTab(event, 'tab-rest')">😴 Istirahat</button>
                             <button type="button" class="settings-menu-item" data-menu-label="Debug Pesan" onclick="switchTab(event, 'tab-message-debug')">🔎 Debug Pesan</button>
                         </div>
+                        <div class="sidebar-build">🧩 ${escapeHtml(buildTag)}${appVersion ? ` · v${escapeHtml(appVersion)}` : ''}</div>
                     </aside>
                     <div class="settings-tabs">
                         ${renderMainSettings(context)}

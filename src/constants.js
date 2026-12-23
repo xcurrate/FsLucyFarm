@@ -1,5 +1,7 @@
 module.exports = {
 
+    // Penanda build agar mudah memastikan versi yang berjalan di hosting.
+    BUILD_TAG: '2026-12-21-loose-name',
     LUCY_BOT_ID: '1438615298012872817',
     BOSS2_DEFAULTS: {
         enabled: false,
@@ -76,7 +78,7 @@ module.exports = {
     MAX_LOG_LINES: 20,
     LOG_FILE_DIR: 'logs',
     LOG_FILE_MAX_LINES: 1000,
-    RESPONSE_TIMEOUT_MS: 40000,
+    RESPONSE_TIMEOUT_MS: 60000,
     MAX_SET_SIZE: 500,
     MIN_TYPING_DELAY: 290,
     MAX_TYPING_DELAY: 300,

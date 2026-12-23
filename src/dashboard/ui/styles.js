@@ -356,6 +356,11 @@ function getStyles() {
             .log-download-row .btn { width:auto; min-width:auto; padding:9px 14px; font-size:12px; }
             .log-download-note { font-size:11px; color:var(--muted); }
 
+            /* Build/versi dashboard */
+            .sidebar-build { margin-top:auto; padding:12px 14px 16px; border-top:1px solid var(--border); color:var(--muted); font-size:10.5px; letter-spacing:.02em; }
+            .app-footer { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:16px 4px 28px; color:var(--muted); font-size:11px; }
+            .app-footer strong { color:var(--text); font-weight:800; }
+
         </style>
         `;
     }

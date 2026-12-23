@@ -509,6 +509,7 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
             boss2Manager.stop();
             gemsManager.stop();
             adventureManager.stop();
+            voiceManager.stopVoiceWatchdog?.();
             if (typeof clientManager.stop === 'function') {
                 clientManager.stop();
             } else if (state.client) {
@@ -529,7 +530,12 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
 
             state.config = ensureRuntimeShape(dropOwOConfig(nextConfig || {}));
             state.activeToken = state.config.token || '';
-            if (state.config.settings?.lucyControl?.dynamicChannel !== true) state.dynamicChannelId = null;
+            if (state.config.settings?.lucyControl?.dynamicChannel !== true) {
+                if (state.dynamicChannelId) {
+                    log.info(`${accountPrefix(state)}📍 Channel dinamis dimatikan; kembali ke channel config.`);
+                }
+                state.dynamicChannelId = null;
+            }
 
             const tokenChanged = oldToken !== state.activeToken;
             const voiceChanged = oldVoice !== safeJsonStringify(state.config.settings?.voice || {});

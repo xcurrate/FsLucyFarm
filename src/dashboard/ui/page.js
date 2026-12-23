@@ -1,5 +1,6 @@
 const fs = require('fs');
 const fileService = require('../services/fileService');
+const { version: APP_VERSION } = require('../../../package.json');
 module.exports = function createPageRenderer({ CONSTANTS, configManager, profileManager, statsService, escapeHtml, getStyles, getDashboardStatsCard, getLogCard, getLogRefreshScript, renderSettingsTabs }) {
     // Ringkasan selalu menampilkan SATU akun. Selector ini membuat cakupannya eksplisit
     // dan bisa dipindah tanpa kembali ke halaman Menu Utama.
@@ -159,6 +160,8 @@ function renderPage(config) {
         const topbarInitial = (topbarScopeName || 'L').trim().charAt(0).toUpperCase() || 'L';
         const topbarStatus = statusText || 'OFFLINE';
         const topbarStatusClass = statusClass === 'running' ? 'run' : '';
+        const buildTag = String(CONSTANTS?.BUILD_TAG || 'unknown');
+        const appVersion = String(APP_VERSION || '');
 
         // Halaman Ringkasan: cakupan akun dan statistik (tanpa log; log per akun
         // tersedia sebagai file .txt di halaman Profil Akun).
@@ -215,6 +218,8 @@ function renderPage(config) {
                         messageDebug,
                         voice,
                         viewingProfileName,
+                        buildTag,
+                        appVersion,
                         homePageCards: viewingProfileId
                             ? renderProfileHomeCard({ profileOptions, viewingProfileId, snapshot: statsSnapshot, statsService })
                                 + getLogCard({
@@ -550,6 +555,10 @@ function renderPage(config) {
                 });
             })();
             </script>
+            <footer class="app-footer">
+                <span>🧩 Build <strong>${escapeHtml(buildTag)}</strong></span>
+                <span>LucySoFun v${escapeHtml(appVersion)}</span>
+            </footer>
         </body>
         </html>
         `;

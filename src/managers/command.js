@@ -1,7 +1,17 @@
 const CONSTANTS = require('../constants');
 const log = require('../../logger');
-const { sleep, randomInt, accountPrefix } = require('../utils');
+const { sleep, randomInt, accountPrefix, looksLikeLucyReply } = require('../utils');
 const statsService = require('../services/stats');
+
+// Lucy sering mengirim teks di Components V2 (type 10), bukan di `content`.
+const collectComponentTexts = (node, output = []) => {
+    if (!node || typeof node !== 'object') return output;
+    if (node.type === 10 && typeof node.content === 'string') output.push(node.content);
+    for (const value of (Array.isArray(node) ? node : Object.values(node))) {
+        collectComponentTexts(value, output);
+    }
+    return output;
+};
 
 module.exports = (state, emergencyHandler) => ({
     async runLucyAction(action, options = {}) {
@@ -137,14 +147,18 @@ module.exports = (state, emergencyHandler) => ({
 
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
-                await channel.send(cmd);
+                const sentMessage = await channel.send(cmd);
                 statsService.recordCommand(state, cmd, type);
-                log.info(`${accountPrefix(state)}📨 Sent: ${cmd} [${type}]`);
+                state.lucyCommandSentAt = Number(sentMessage?.createdTimestamp) || Date.now();
+                const dynamicEnabled = state.config?.settings?.lucyControl?.dynamicChannel === true;
+                const dynamicId = dynamicEnabled ? String(state.dynamicChannelId || '').trim() : '';
+                log.info(`${accountPrefix(state)}📨 Sent: ${cmd} [${type}] ch=${channel.id} msg=${sentMessage?.id || '-'} dynamic=${dynamicEnabled ? (dynamicId || 'empty') : 'off'}`);
 
                 if (String(type).startsWith('Other Command')) {
                     // Simpan channel yang dipakai Custom Command agar recovery linv mengecek server yang sama.
                     state.lastLucyCommandChannelId = channel.id;
-                    // Timer 40s: jika Lucy tidak merespons, emergency pause akun ini
+                    state.lastLucyCommandAt = Date.now();
+                    // Timer 60s: jika Lucy tidak merespons, emergency pause akun ini
                     // lalu probe linv tiap 10 menit akan melanjutkan slot yang sama.
                     this.setLucyResponseTimeout(type);
                 }
@@ -182,6 +196,9 @@ module.exports = (state, emergencyHandler) => ({
             return;
         }
 
+        state.lucyTimeoutMismatchLogged = false;
+        state.lucyLagLogged = false;
+
         // Respons yang valid: pesan dari Lucy di channel aktif yang memuat
         // username akun ini (nickname per-server), baik di teks maupun embed.
         // Pesan Lucy lain (chat orang lain, notifikasi, dll.) tidak membatalkan.
@@ -190,15 +207,41 @@ module.exports = (state, emergencyHandler) => ({
                 if (String(msg?.author?.id || '') !== CONSTANTS.LUCY_BOT_ID) return;
                 const commandChannelId = String(state.lastLucyCommandChannelId || '');
                 if (commandChannelId && String(msg.channel?.id || '') !== commandChannelId) return;
+                if (!state.lucyResponseTimeout) return;
+
+                const created = Number(msg.createdTimestamp || 0);
+                if (!state.lucyLagLogged && created && Date.now() - created > 5000) {
+                    state.lucyLagLogged = true;
+                    log.warn(`${accountPrefix(state)}⏳ Pesan Lucy diterima ${Math.round((Date.now() - created) / 1000)}s setelah dibuat (gateway lag).`);
+                }
 
                 const text = this.messageTextOf(msg);
-                const matchesOwnUsername = this.getOwnServerUsername(msg).some(username => text.includes(username));
-                if (matchesOwnUsername) {
+                // Pesan Lucy tanpa teks (mis. hanya komponen) tidak bisa dicocokkan;
+                // jangan log warning palsu untuk pesan kosong.
+                if (!text.trim()) return;
+                const candidates = this.getOwnServerUsername(msg);
+                const replyName = this.extractReplyName(text);
+                let matched = candidates.some(username => text.includes(username));
+                // Cocok longgar: nama in-game "neo" vs username "nnneozen".
+                if (!matched && replyName && replyName.length >= 3) {
+                    matched = candidates.some(username => username.includes(replyName) || replyName.includes(username));
+                }
+                // Balasan seperti matchmaking/reminder tidak memuat nama akun.
+                if (!matched && looksLikeLucyReply(text)) {
+                    matched = true;
+                }
+                const receivedAt = Date.now();
+                const lagMs = created ? receivedAt - created : null;
+                log.info(`${accountPrefix(state)}🔎 Lucy msg ch=${msg.channel?.id || '-'} created=${created || '-'} recv=${receivedAt} lag=${lagMs === null ? '-' : lagMs + 'ms'} match=${matched} text="${text.slice(0, 120)}"`);
+                if (matched) {
                     this.clearLucyResponseTimeout();
                     return;
                 }
+                if (!state.lucyTimeoutMismatchLogged) {
+                    state.lucyTimeoutMismatchLogged = true;
+                    log.warn(`${accountPrefix(state)}🔎 Timeout Lucy: balasan Lucy tidak cocok. kandidat=[${candidates.join(', ')}] namaBalasan="${replyName || '-'}" teks="${text.slice(0, 140)}"`);
+                }
                 // Fallback: nickname server bisa belum ter-cache di members.me.
-                // Fetch member sendiri lalu cocokkan displayName-nya.
                 const selfId = state.client?.user?.id;
                 if (selfId && msg.guild?.members?.fetch) {
                     msg.guild.members.fetch(selfId)
@@ -206,7 +249,10 @@ module.exports = (state, emergencyHandler) => ({
                             const name = String(member?.displayName || '').trim();
                             if (!name) return;
                             state.ownServerDisplayName = name;
-                            if (this.messageTextOf(msg).includes(name.toLowerCase())) this.clearLucyResponseTimeout();
+                            const lower = name.toLowerCase();
+                            const msgText = this.messageTextOf(msg);
+                            const loose = replyName && replyName.length >= 3 && (lower.includes(replyName) || replyName.includes(lower));
+                            if (msgText.includes(lower) || loose) this.clearLucyResponseTimeout();
                         })
                         .catch(() => {});
                 }
@@ -215,12 +261,47 @@ module.exports = (state, emergencyHandler) => ({
             state.lucyMessageTimeoutClient = state.client;
         }
 
+        const armedAt = Date.now();
+        state.lucyTimeoutArmedAt = armedAt;
         state.lucyResponseTimeout = setTimeout(() => {
             state.lucyResponseTimeout = null;
-            log.error(`${accountPrefix(state)}⛔ TIMEOUT ${CONSTANTS.RESPONSE_TIMEOUT_MS / 1000}s - Tidak ada respons dari Lucy untuk ${type}.`);
-            if (emergencyHandler?.pause) {
-                emergencyHandler.pause(`TIMEOUT ${CONSTANTS.RESPONSE_TIMEOUT_MS / 1000}s (Lucy No Response)`);
+            const ws = state.client?.ws;
+            const lastEvent = Number(state.clientLastEventAt) || 0;
+            log.error(`${accountPrefix(state)}⛔ TIMEOUT ${CONSTANTS.RESPONSE_TIMEOUT_MS / 1000}s - Tidak ada respons dari Lucy untuk ${type}. | ws.ping=${ws?.ping ?? '-'} ws.status=${ws?.status ?? '-'} ch=${state.lastLucyCommandChannelId || '-'} lastEventAge=${lastEvent ? Date.now() - lastEvent : '-'}ms`);
+            const finish = () => {
+                if (emergencyHandler?.pause) {
+                    emergencyHandler.pause(`TIMEOUT ${CONSTANTS.RESPONSE_TIMEOUT_MS / 1000}s (Lucy No Response)`);
+                }
+            };
+            // Gateway kadang tidak mengirim MESSAGE_CREATE; cek balasan via REST.
+            const channel = state.client?.channels?.cache?.get(state.lastLucyCommandChannelId);
+            if (!channel?.messages?.fetch) {
+                finish();
+                return;
             }
+            channel.messages.fetch({ limit: 10 })
+                .then(messages => {
+                    let found = null;
+                    for (const m of messages.values()) {
+                        log.warn(`${accountPrefix(state)}🔎 Timeout fetch id=${m.id} author=${m.author?.id || '-'} created=${m.createdTimestamp || '-'} text="${String(m.content || '').slice(0, 100)}"`);
+                        if (String(m.author?.id || '') !== CONSTANTS.LUCY_BOT_ID) continue;
+                        if (Number(m.createdTimestamp) < armedAt - 5000) continue;
+                        const text = this.messageTextOf(m);
+                        if (!text.trim()) continue;
+                        const candidates = this.getOwnServerUsername(m);
+                        const matched = candidates.some(name => text.includes(name)) || looksLikeLucyReply(text);
+                        if (matched && !found) found = m;
+                    }
+                    if (found) {
+                        log.success(`${accountPrefix(state)}✅ Timeout dibatalkan via REST: balasan Lucy ditemukan (id=${found.id}).`);
+                        return;
+                    }
+                    finish();
+                })
+                .catch(error => {
+                    log.warn(`${accountPrefix(state)}🔎 Timeout fetch gagal: ${error.message}`);
+                    finish();
+                });
         }, CONSTANTS.RESPONSE_TIMEOUT_MS);
 
         log.info(`${accountPrefix(state)}⏲️ Lucy response timeout aktif untuk ${type}: ${CONSTANTS.RESPONSE_TIMEOUT_MS / 1000}s`);
@@ -230,12 +311,24 @@ module.exports = (state, emergencyHandler) => ({
         if (state.lucyResponseTimeout) {
             clearTimeout(state.lucyResponseTimeout);
             state.lucyResponseTimeout = null;
+            state.lucyTimeoutMismatchLogged = false;
             log.info(`${accountPrefix(state)}✅ Timeout Lucy dibatalkan: respons dari bot Lucy diterima.`);
         }
     },
 
+    extractReplyName(text) {
+        const value = String(text || '');
+        // **🌱 | neo**, ...  -> "neo"
+        const pipe = value.match(/\*\*[^*\n]*\|\s*([^*\n]+?)\*\*/);
+        if (pipe && pipe[1]) return pipe[1].trim();
+        // **====== Inventaris neo ======** -> "neo"
+        const inv = value.match(/inventaris\s+([^\s*]+)/i);
+        if (inv && inv[1]) return inv[1].trim();
+        return '';
+    },
+
     messageTextOf(msg) {
-        const parts = [msg.content || ''];
+        const parts = [msg.content || '', ...collectComponentTexts(msg.components || [])];
         for (const embed of msg.embeds || []) {
             parts.push(embed.author?.name || '', embed.title || '', embed.description || '', embed.footer?.text || '');
             for (const field of embed.fields || []) parts.push(field.name || '', field.value || '');
@@ -251,8 +344,8 @@ module.exports = (state, emergencyHandler) => ({
         // Nama in-game (mis. "neo") bisa diisi di Gems -> Account Name.
         const configuredName = state.config?.settings?.gems?.accountName
             || state.config?.settings?.accountName;
-        return [memberName, state.ownServerDisplayName, user?.globalName, user?.displayName, user?.username, user?.tag, state.accountUsername, configuredName]
+        return [...new Set([memberName, state.ownServerDisplayName, user?.globalName, user?.displayName, user?.username, user?.tag, state.accountUsername, configuredName]
             .map(value => String(value || '').trim().toLowerCase())
-            .filter(Boolean);
+            .filter(Boolean))];
     }
 });

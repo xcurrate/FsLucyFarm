@@ -1,5 +1,19 @@
 const CONSTANTS = require('./constants');
 
+// Balasan Lucy yang tidak selalu memuat nama akun (matchmaking/reminder/rate-limit).
+const LUCY_REPLY_PATTERNS = [
+    /mencari lawan/i,
+    /hunt\/battle sudah siap/i,
+    /hunt diperkuat/i,
+    /kamu menemukan/i,
+    /mendapatkan \*\*\d+xp\*\*/i,
+    /inventaris/i,
+    /pelan-pelan/i,
+    /cooldown/i,
+    /sedang sibuk/i,
+    /tidak bisa/i
+];
+
 const getDiscordUsername = (state) => {
     const user = state?.client?.user;
     if (user?.tag) return user.tag;
@@ -26,6 +40,9 @@ module.exports = {
     getDiscordUsername,
 
     accountPrefix,
+
+    // True bila teks terlihat seperti balasan Lucy (meski tanpa nama akun).
+    looksLikeLucyReply: (text) => LUCY_REPLY_PATTERNS.some(pattern => pattern.test(String(text || ''))),
     
     // Jumlah pengiriman Custom Command Lucy: kosong/0 = infinite (0), undefined = fallback.
     normalizeSendCount: (value, fallback = 1) => {
