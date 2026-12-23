@@ -7,6 +7,7 @@ function setup({ config = {}, ready = true, readyDelayMs, accountTier } = {}) {
     const sent = [];
     const channel = { send: async (cmd) => { sent.push({ cmd, via: 'channel' }); return {}; } };
     const state = {
+        huntbotCommandDelayOverrideMs: 0,
         client: {
             isReady: () => ready,
             user: { id: 'me', username: 'neozen', displayName: 'neozen' },
@@ -40,6 +41,8 @@ test('normalizes Huntbot2 settings, free-form duration, and upgrade options', ()
 });
 test('parses Lucy Huntbot return time', () => {
     assert.equal(Huntbot2.parseReturnTime('BEEP BOOP. dzula AKU AKAN KEMBALI DALAM 1M DENGAN 1 HEWAN'), '1M');
+    assert.equal(Huntbot2.parseReturnTimeMs('BEEP BOOP. neozen AKU AKAN KEMBALI DALAM 12H54M DENGAN 1 HEWAN'), (12 * 60 + 54) * 60 * 1000);
+    assert.equal(Huntbot2.parseReturnTimeMs('BEEP BOOP. neozen AKU AKAN KEMBALI DALAM 1M DENGAN 1 HEWAN'), 60 * 1000);
 });
 test('extracts image URL embedded in component text', () => {
     const msg = { content: '', attachments: { values: () => [] }, components: [{ components: [{ content: '[gambar](https://cdn.discordapp.com/attachments/123/abc.png?x=1)' }] }] };
@@ -147,4 +150,53 @@ test('mode simpan hewan: konfirmasi sacrifice/jual diabaikan', async () => {
     assert.equal(await manager.handle(sellMsg), false);
     assert.deepEqual(clicked, []);
     manager.stop();
+});
+
+
+test('Waktu kembali menjadwalkan siklus lhb berikutnya', async () => {
+    const { state, manager, sent } = setup({ config: { duration: '1D' } });
+    state.huntbotReturnDelayOverrideMs = 20;
+    const handled = await manager.handle(lucyMessage('BEEP BOOP. neozen AKU AKAN KEMBALI DALAM 1M DENGAN 1 HEWAN'));
+    assert.equal(handled, true);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(sent.some(item => item.cmd === 'lhb 1D'), 'expected scheduled lhb 1D');
+    manager.stop();
+});
+
+
+test('password prompt diproses tanpa bergantung nama in-game', async () => {
+    const { manager } = setup();
+    const handled = await manager.handle(lucyMessage('ini passwordmu: (tanpa gambar)'));
+    assert.equal(handled, false);
+    assert.ok(manager.getStatus().scheduledActions >= 1, 'retry password harus terjadwal');
+    manager.stop();
+});
+
+test('DM huntbot selesai mengirim lucy autohunt', async () => {
+    const { manager, sent } = setup();
+    const handled = await manager.handle(lucyMessage(
+        'huntbot sudah selesai berburu hewan silahkan gunakan command lucy autohunt untuk mengambil hasilnya!',
+        { guild: null, channel: { id: 'dm-1', type: 'DM' } }
+    ));
+    assert.equal(handled, true);
+    assert.ok(sent.some(item => item.cmd === 'lucy autohunt'), 'expected lucy autohunt');
+    manager.stop();
+});
+
+
+test('Huntbot2 tetap mengirim lhb saat istirahat', async () => {
+    const { state, manager, sent } = setup({ config: { duration: '1D' } });
+    state.rest = { active: true };
+    const handled = await manager.handle(lucyMessage('Huntbot siap berburu, Tuan neozen!'));
+    assert.equal(handled, true);
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    const lhb = sent.find(item => item.cmd === 'lhb 1D');
+    assert.ok(lhb, 'lhb harus terkirim saat istirahat');
+    assert.equal(lhb.options?.allowDuringRest, true, 'harus memakai allowDuringRest');
+    manager.stop();
+});
+
+
+test('Huntbot command delay default 1 detik', () => {
+    assert.equal(Huntbot2.COMMAND_DELAY_MS, 1000);
 });

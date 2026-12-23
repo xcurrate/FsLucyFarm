@@ -258,6 +258,10 @@ module.exports = (state, emergencyHandler) => ({
                 }
             };
             state.client.on('messageCreate', state.lucyMessageTimeoutListener);
+            // Lucy mengirim hasil battle sebagai EDIT pesan "Mencari lawan".
+            state.client.on('messageUpdate', (_oldMsg, newMsg) => {
+                if (newMsg) state.lucyMessageTimeoutListener(newMsg);
+            });
             state.lucyMessageTimeoutClient = state.client;
         }
 

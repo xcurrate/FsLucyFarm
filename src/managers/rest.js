@@ -267,7 +267,7 @@ const createRestManager = (state, configManager, hooks = {}, options = {}) => {
                 rest.since = ts;
                 rest.reasons = reasons;
                 rest.until = until;
-                log.warn(`${prefix()}mulai (${reasons.map(r => (r === 'schedule' ? 'jadwal' : 'batas 24 jam')).join(' + ')}) sampai ${formatWib(until)}. Semua loop dijeda (Boss2 tetap aktif).`);
+                log.warn(`${prefix()}mulai (${reasons.map(r => (r === 'schedule' ? 'jadwal' : 'batas 24 jam')).join(' + ')}) sampai ${formatWib(until)}. Semua loop dijeda (Boss2 & Huntbot2 tetap aktif).`);
                 if (typeof hooks.onStart === 'function') hooks.onStart(api.getStatus());
             } else if (reasons.length === 0 && rest.active) {
                 const status = api.getStatus();

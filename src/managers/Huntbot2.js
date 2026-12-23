@@ -19,6 +19,8 @@ const STARTUP_DELAY_MS = 3000;
 // selalu didahulukan. Batas tunggu mencegah startup tertahan selamanya.
 const STARTUP_QUEUE_IDLE_MS = 1200;
 const STARTUP_QUEUE_MAX_WAIT_MS = 90000;
+// Jeda 1 detik sebelum setiap command Huntbot agar pesan password tidak terlewat.
+const COMMAND_DELAY_MS = 1000;
 // Jeda setelah captcha/password terverifikasi ("siap berburu") sebelum siklus lhb
 // diulang mengikuti tier akun (lihat `captchaResumeDelayMs`).
 
@@ -75,6 +77,17 @@ function extractImageUrl(msg) {
     return null;
 }
 function parseReturnTime(text) { return cleanText(text).match(RETURN_TIME_PATTERN)?.[1]?.trim() || null; }
+function parseReturnTimeMs(text) {
+    const value = parseReturnTime(text);
+    if (!value) return null;
+    const hours = Number((value.match(/(\d+)\s*H/i) || [])[1] || 0);
+    const minutes = Number((value.match(/(\d+)\s*M/i) || [])[1] || 0);
+    const seconds = Number((value.match(/(\d+)\s*S/i) || [])[1] || 0);
+    const ms = ((hours * 60 + minutes) * 60 + seconds) * 1000;
+    return ms > 0 ? ms : null;
+}
+function isPasswordPrompt(text) { return String(text || '').toLowerCase().includes('ini passwordmu'); }
+function isPasswordWrong(text) { return String(text || '').toLowerCase().includes('password salah'); }
 
 module.exports = function createHuntbot2Manager(state, commandSender, options = {}) {
     const runLucyAction = (action) => commandSender?.runLucyAction ? commandSender.runLucyAction(action) : action();
@@ -90,6 +103,10 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
     let pendingAction = null;
     const prefix = () => accountPrefix(state) + '🤖 Huntbot2: ';
     const settings = () => normalizeSettings(state.config?.settings?.huntbot2);
+    const commandDelayMs = () => {
+        const override = Number(state.huntbotCommandDelayOverrideMs);
+        return Number.isFinite(override) && override >= 0 ? override : COMMAND_DELAY_MS;
+    };
     const markHandled = msg => {
         if (!msg?.id) return false;
         if (handled.has(msg.id)) return true;
@@ -108,6 +125,7 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             log.error(prefix() + 'Channel ID belum diatur.');
             return false;
         }
+        await sleep(commandDelayMs());
         // Rutinitas startup tetap dikirim walau akun pause/stop (mirip whb/wboss dulu),
         // jadi pakai jalur commandSender yang mendukung allowWhilePaused.
         if (options.allowWhilePaused && commandSender?.send) {
@@ -126,6 +144,13 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
         if (!channel || typeof channel.send !== 'function') {
             log.error(prefix() + 'Channel ID belum diatur atau channel tidak dapat diakses.');
             return false;
+        }
+        // Tetap kirim saat istirahat (allowDuringRest) agar siklus huntbot tidak berhenti.
+        if (commandSender?.send) {
+            const sent = await commandSender.send(command, 'Huntbot2', channelId, { allowDuringRest: true, skipRetry: true });
+            if (sent) log.info(prefix() + 'Terkirim: ' + command);
+            else log.error(prefix() + 'Gagal mengirim "' + command + '".');
+            return sent;
         }
         try { await runLucyAction(() => channel.send(command)); log.info(prefix() + 'Terkirim: ' + command); return true; }
         catch (error) { log.error(prefix() + 'Gagal mengirim "' + command + '": ' + (error.message || error)); return false; }
@@ -199,46 +224,55 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             const text = getMessageText(msg), lower = text.toLowerCase();
             if (!text) return false;
 
-            const myName = (msg.guild?.members?.me?.displayName || msg.client?.user?.displayName || msg.client?.user?.username || '').toLowerCase();
+            const isDm = !msg.guild || msg.channel?.type === 'DM' || msg.channel?.type === 1;
+            const inHuntbotChannel = !!cfg.channelId && msg.channel?.id === cfg.channelId;
 
-            if ((!msg.guild || msg.channel?.type === 'DM' || msg.channel?.type === 1) && lower.includes('selesai berburu')) {
+            // DM "huntbot selesai berburu": ambil hasil dengan lucy autohunt.
+            if (isDm && (lower.includes('selesai berburu') || lower.includes(DM_DONE_TEXT))) {
                 if (markHandled(msg)) return false;
-                await sendCommand('lucy hb');
-                log.success(prefix() + 'DM selesai berburu terdeteksi; perintah lucy hb dikirim.');
+                await sendCommand('lucy autohunt');
+                log.success(prefix() + 'DM selesai berburu terdeteksi; perintah lucy autohunt dikirim.');
                 return true;
+            }
+
+            // Password bisa datang di channel huntbot2 atau DM. Jangan bergantung
+            // pada nama: Lucy memakai nama in-game ("neo"), bukan username Discord.
+            if (isDm || inHuntbotChannel) {
+                if (isPasswordWrong(lower)) {
+                    if (markHandled(msg)) return false;
+                    scheduleRetryHunt('Password salah terdeteksi.');
+                    return true;
+                }
+                if (isPasswordPrompt(lower)) {
+                    if (markHandled(msg)) return false;
+                    const imageUrl = extractImageUrl(msg);
+                    if (!imageUrl) {
+                        scheduleRetryHunt('URL gambar password tidak ditemukan.');
+                        return false;
+                    }
+                    try {
+                        const response = await axios.get(imageUrl, { responseType: 'arraybuffer', timeout: 20000, maxContentLength: 8 * 1024 * 1024 });
+                        const password = TooEz.decodeBuffer(Buffer.from(response.data));
+                        if (!password) {
+                            scheduleRetryHunt('Password dari gambar gagal dikenali TooEz.');
+                            return false;
+                        }
+                        log.success(prefix() + 'Password gambar berhasil dibaca.');
+                        await sleep(1000);
+                        await sendCommand('lhb ' + settings().duration + ' ' + password);
+                        return true;
+                    } catch (error) {
+                        scheduleRetryHunt('Gagal mengambil/membaca gambar password: ' + (error.message || error) + '.');
+                        return false;
+                    }
+                }
             }
 
             // Batasi semua proses di bawah ini hanya untuk channelId yang sudah diatur
-            if (!cfg.channelId || msg.channel?.id !== cfg.channelId) return false;
+            if (!inHuntbotChannel) return false;
 
-            if (lower.includes(myName) && lower.includes('password salah')) {
-                if (markHandled(msg)) return false;
-                scheduleRetryHunt('Password salah terdeteksi.');
-                return true;
-            }
-            if (lower.includes(myName) && lower.includes('ini passwordmu')) {
-                if (markHandled(msg)) return false;
-                const imageUrl = extractImageUrl(msg);
-                if (!imageUrl) {
-                    scheduleRetryHunt('URL gambar password tidak ditemukan.');
-                    return false;
-                }
-                try {
-                    const response = await axios.get(imageUrl, { responseType: 'arraybuffer', timeout: 20000, maxContentLength: 8 * 1024 * 1024 });
-                    const password = TooEz.decodeBuffer(Buffer.from(response.data));
-                    if (!password) {
-                        scheduleRetryHunt('Password dari gambar gagal dikenali TooEz.');
-                        return false;
-                    }
-                    log.success(prefix() + 'Password gambar berhasil dibaca.');
-                    await sleep(1000);
-                    await sendCommand('lhb ' + settings().duration + ' ' + password);
-                    return true;
-                } catch (error) {
-                    scheduleRetryHunt('Gagal mengambil/membaca gambar password: ' + (error.message || error) + '.');
-                    return false;
-                }
-            }
+            const myName = (msg.guild?.members?.me?.displayName || msg.client?.user?.displayName || msg.client?.user?.username || '').toLowerCase();
+
             if (lower.includes('konfirmasi pengorbanan rank')) {
                 if (markHandled(msg)) return false;
                 if (cfg.keepAnimals) { log.info(prefix() + 'Mode simpan hewan aktif; konfirmasi sacrifice diabaikan.'); return false; }
@@ -270,7 +304,15 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             }
             if (lower.includes('aku akan kembali dalam')) {
                 if (markHandled(msg)) return false;
-                log.info(prefix() + 'Waktu kembali: ' + (parseReturnTime(text) || 'tidak terdeteksi'));
+                const returnText = parseReturnTime(text);
+                const returnMs = parseReturnTimeMs(text);
+                log.info(prefix() + 'Waktu kembali: ' + (returnText || 'tidak terdeteksi'));
+                if (returnMs) {
+                    const override = Number(state.huntbotReturnDelayOverrideMs);
+                    const delay = Number.isFinite(override) && override >= 0 ? override : returnMs + 60_000;
+                    schedule(delay, async () => { await scheduleHunt(0, settings().duration); });
+                    log.info(prefix() + 'Siklus lhb berikutnya dijadwalkan setelah ' + returnText + ' (+1 menit).');
+                }
                 return true;
             }
             if (lower.includes(READY_TRIGGER_TEXT)) {
@@ -309,5 +351,9 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
 };
 module.exports.normalizeSettings = normalizeSettings;
 module.exports.parseReturnTime = parseReturnTime;
+module.exports.parseReturnTimeMs = parseReturnTimeMs;
+module.exports.isPasswordPrompt = isPasswordPrompt;
+module.exports.isPasswordWrong = isPasswordWrong;
+module.exports.COMMAND_DELAY_MS = COMMAND_DELAY_MS;
 module.exports.extractImageUrl = extractImageUrl;
 module.exports.findButton = findButton;

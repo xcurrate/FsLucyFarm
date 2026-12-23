@@ -14,6 +14,7 @@ function createSender({ timeoutMs = 300 } = {}) {
     CONSTANTS.RESPONSE_TIMEOUT_MS = timeoutMs;
 
     let emit = null;
+    let emitUpdate = null;
     let pausedReason = null;
 
     const state = {
@@ -30,7 +31,10 @@ function createSender({ timeoutMs = 300 } = {}) {
             user: { id: 'self', username: SELF_USERNAME, tag: `${SELF_USERNAME}#0001` },
             channels: { cache: new Map() },
             guilds: { cache: new Map() },
-            on: (evt, fn) => { if (evt === 'messageCreate') emit = fn; },
+            on: (evt, fn) => {
+                if (evt === 'messageCreate') emit = fn;
+                if (evt === 'messageUpdate') emitUpdate = fn;
+            },
             removeListener: () => {}
         },
         persistConfig: () => {}
@@ -58,6 +62,7 @@ function createSender({ timeoutMs = 300 } = {}) {
         sender,
         lucyMsg,
         get emit() { return emit; },
+        get emitUpdate() { return emitUpdate; },
         get pausedReason() { return pausedReason; },
         restore: () => { CONSTANTS.RESPONSE_TIMEOUT_MS = original; }
     };
@@ -346,6 +351,39 @@ test('timeout dibatalkan via REST jika balasan Lucy ada di channel', async () =>
         await wait(350);
         assert.equal(state.lucyResponseTimeout, null);
         assert.equal(ctx.pausedReason, null, 'tidak pause karena balasan ditemukan via REST');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+test('istirahat: command biasa ditahan, Huntbot2 dengan allowDuringRest tetap terkirim', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    state.rest = { active: true };
+    try {
+        const blocked = await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.equal(blocked, false, 'command biasa harus ditahan saat istirahat');
+
+        const allowed = await sender.send('lhb 1D', 'Huntbot2', 'c1', { allowDuringRest: true });
+        assert.equal(allowed, true, 'Huntbot2 harus tetap terkirim saat istirahat');
+    } finally {
+        if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
+        restore();
+    }
+});
+
+
+test('messageUpdate (edit Lucy) juga membatalkan timeout', async () => {
+    const ctx = createSender();
+    const { state, sender, restore } = ctx;
+    try {
+        await sender.send('!minta', 'Other Command 1', 'c1');
+        assert.ok(state.lucyResponseTimeout, 'timeout armed');
+
+        ctx.emitUpdate(null, ctx.lucyMsg({ content: `**🌱 | ${SELF_USERNAME}**, hunt diperkuat ...` }));
+        await wait(20);
+        assert.equal(state.lucyResponseTimeout, null, 'edit Lucy membatalkan timeout');
     } finally {
         if (state.lucyResponseTimeout) clearTimeout(state.lucyResponseTimeout);
         restore();

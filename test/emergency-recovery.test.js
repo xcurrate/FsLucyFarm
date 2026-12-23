@@ -5,6 +5,7 @@ const CONSTANTS = require('../src/constants');
 
 function setup({ gemsAccountName = '', displayName = null, fetchName = null, content = '**====== Inventaris neo ======**', components = [], firstProbeMs = null } = {}) {
     let listener = null;
+    let updateListener = null;
     let started = 0;
     const sent = [];
     const state = {
@@ -19,7 +20,10 @@ function setup({ gemsAccountName = '', displayName = null, fetchName = null, con
             isReady: () => true,
             user: { id: 'self', username: 'nnneozen', tag: 'nnneozen#0001' },
             channels: { cache: new Map([['c1', { id: 'c1', send: async content => { sent.push(content); } }]]) },
-            on: (evt, fn) => { if (evt === 'messageCreate') listener = fn; },
+            on: (evt, fn) => {
+                if (evt === 'messageCreate') listener = fn;
+                if (evt === 'messageUpdate') updateListener = fn;
+            },
             removeListener: () => {}
         }
     };
@@ -40,7 +44,7 @@ function setup({ gemsAccountName = '', displayName = null, fetchName = null, con
     if (displayName) msg.guild = { members: { me: { displayName } } };
     if (fetchName) msg.guild = { members: { fetch: async () => ({ displayName: fetchName }) } };
 
-    return { state, manager, sent, emit: () => listener(msg), getStarted: () => started };
+    return { state, manager, sent, emit: () => listener(msg), emitUpdate: () => updateListener(null, msg), getStarted: () => started };
 }
 
 test('recovery linv resume saat nama in-game di Gems -> Account Name cocok', () => {
@@ -106,6 +110,14 @@ test('pause mengirim probe linv pertama lebih cepat', async () => {
 test('recovery linv resume pada reminder Lucy tanpa nama', () => {
     const ctx = setup({ content: '<:lucy_uwu:1550898849118294016> **|** hunt/battle sudah siap, semangat grindingnya<3' });
     ctx.emit();
+    assert.equal(ctx.getStarted(), 1);
+    ctx.manager.cancelRecovery();
+});
+
+
+test('recovery linv resume saat balasan datang sebagai edit', () => {
+    const ctx = setup({ content: '**====== Inventaris neo ======**' });
+    ctx.emitUpdate();
     assert.equal(ctx.getStarted(), 1);
     ctx.manager.cancelRecovery();
 });

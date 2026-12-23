@@ -27,8 +27,12 @@ module.exports = (state, configManager, loopManager) => {
         }
         if (state.emergencyRecoveryListener && state.emergencyRecoveryClient) {
             state.emergencyRecoveryClient.removeListener('messageCreate', state.emergencyRecoveryListener);
+            if (state.emergencyRecoveryUpdateListener) {
+                state.emergencyRecoveryClient.removeListener('messageUpdate', state.emergencyRecoveryUpdateListener);
+            }
         }
         state.emergencyRecoveryListener = null;
+        state.emergencyRecoveryUpdateListener = null;
         state.emergencyRecoveryClient = null;
         state.emergencyRecoveryPending = null;
     };
@@ -107,6 +111,9 @@ module.exports = (state, configManager, loopManager) => {
         if (!state.client?.on || state.emergencyRecoveryClient === state.client) return;
         if (state.emergencyRecoveryListener && state.emergencyRecoveryClient) {
             state.emergencyRecoveryClient.removeListener('messageCreate', state.emergencyRecoveryListener);
+            if (state.emergencyRecoveryUpdateListener) {
+                state.emergencyRecoveryClient.removeListener('messageUpdate', state.emergencyRecoveryUpdateListener);
+            }
         }
 
         state.emergencyRecoveryListener = (msg) => {
@@ -154,6 +161,10 @@ module.exports = (state, configManager, loopManager) => {
             }
         };
         state.client.on('messageCreate', state.emergencyRecoveryListener);
+        state.emergencyRecoveryUpdateListener = (_oldMsg, newMsg) => {
+            if (newMsg) state.emergencyRecoveryListener(newMsg);
+        };
+        state.client.on('messageUpdate', state.emergencyRecoveryUpdateListener);
         state.emergencyRecoveryClient = state.client;
     };
 
