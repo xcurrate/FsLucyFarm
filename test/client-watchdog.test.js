@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { shouldReconnect, shouldRestartGateway, shouldRestartForRecovery } = require('../src/core/client');
+const { shouldReconnect, shouldRestartGateway, shouldRestartForRecovery, nextReconnectDelay, MAX_RETRY_MS, MAX_AUTO_RELOGIN_ATTEMPTS, autoReloginEnabled } = require('../src/core/client');
 
 test('watchdog: reconnect bila client belum ada', () => {
     assert.equal(shouldReconnect({}, 1000), true);
@@ -76,4 +76,30 @@ test('restart sesi saat probe linv tidak dibalas >60s dan tidak ada event', () =
     assert.equal(shouldRestartForRecovery({ ...base, emergencyRecoveryPending: null }, now), false);
     assert.equal(shouldRestartForRecovery({ ...base, clientLastEventAt: now - 10_000 }, now), false);
     assert.equal(shouldRestartForRecovery({ ...base, emergencyRecoveryPending: { channelId: 'c1', requestedAt: now - 10_000 } }, now), false);
+});
+
+
+test('backoff auto re-login eksponensial dengan batas 1 jam', () => {
+    assert.equal(nextReconnectDelay(1), 300_000);
+    assert.equal(nextReconnectDelay(2), 600_000);
+    assert.equal(nextReconnectDelay(3), 1_200_000);
+    assert.equal(nextReconnectDelay(4), 2_400_000);
+    assert.equal(nextReconnectDelay(5), MAX_RETRY_MS);
+    assert.equal(nextReconnectDelay(99), MAX_RETRY_MS);
+    assert.equal(MAX_AUTO_RELOGIN_ATTEMPTS, 6);
+});
+
+test('auto re-login berhenti saat disabled', () => {
+    const now = 2_000_000;
+    const base = { clientDeleted: false, client: null, clientReadyAt: now - 999_999 };
+    assert.equal(shouldReconnect({ ...base, clientAutoReloginDisabled: true }, now), false);
+    assert.equal(shouldReconnect({ ...base, clientAutoReloginDisabled: false }, now), true);
+});
+
+
+test('toggle autoRelogin: default aktif, false mematikan', () => {
+    assert.equal(autoReloginEnabled({}), true);
+    assert.equal(autoReloginEnabled({ config: { settings: {} } }), true);
+    assert.equal(autoReloginEnabled({ config: { settings: { autoRelogin: true } } }), true);
+    assert.equal(autoReloginEnabled({ config: { settings: { autoRelogin: false } } }), false);
 });

@@ -8,18 +8,19 @@
     "build:templates:alnum": "TOOEZ_PROFILE=alnum node src/managers/TooEz.build.js"
   },
   "dependencies": {
-    "@discordjs/voice": "^0.19.2",
     "@napi-rs/canvas": "^1.1.0",
+    "@snazzah/davey": "^0.2.1",
+    "@trickstarcandina/discordjs-selfbot": "^0.5.1",
     "axios": "^1.13.5",
     "body-parser": "^1.20.9",
     "chalk": "^4.1.2",
-    "discord.js-selfbot-v13": "^3.7.1",
     "express": "^4.22.1",
     "fs": "^0.0.1-security",
+    "global-agent": "^4.1.11",
     "https": "^1.0.0",
-    "libsodium-wrappers": "^0.8.3",
     "opentype.js": "^2.0.0",
     "pngjs": "^7.0.0",
-    "tough-cookie": "^6.0.0"
+    "tough-cookie": "^6.0.0",
+    "undici": "^6.29.2"
   }
 }

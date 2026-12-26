@@ -232,7 +232,9 @@ module.exports = (state, emergencyHandler) => ({
                 }
                 const receivedAt = Date.now();
                 const lagMs = created ? receivedAt - created : null;
-                log.info(`${accountPrefix(state)}🔎 Lucy msg ch=${msg.channel?.id || '-'} created=${created || '-'} recv=${receivedAt} lag=${lagMs === null ? '-' : lagMs + 'ms'} match=${matched} text="${text.slice(0, 120)}"`);
+                if (state.config?.settings?.debugLucyMessages === true) {
+                    log.info(`${accountPrefix(state)}🔎 Lucy msg ch=${msg.channel?.id || '-'} created=${created || '-'} recv=${receivedAt} lag=${lagMs === null ? '-' : lagMs + 'ms'} match=${matched} text="${text.slice(0, 120)}"`);
+                }
                 if (matched) {
                     this.clearLucyResponseTimeout();
                     return;

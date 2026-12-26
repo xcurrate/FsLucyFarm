@@ -1,6 +1,8 @@
 const CONSTANTS = require('../constants');
 const log = require('../../logger');
 const { accountPrefix, randomInt } = require('../utils');
+const { ComponentType } = require('discord-api-types/v10');
+const { buildComponentInteraction, createNonce, sendInteraction } = require('@trickstarcandina/discordjs-selfbot/src/util/InteractionSender');
 
 const ADVENTURE_COMMAND = 'ladv';
 const NEXT_ADVENTURE_DELAY_MIN_MS = 1000;
@@ -10,6 +12,7 @@ const CLICK_DEDUPE_MS = 5000;
 const DEFAULT_FIGHT_FALLBACK_MS = 120000;
 const DEFAULT_RESET_BUFFER_MS = 5000;
 const OPPONENT_GONE_TEXT = /lawan sudah pindah lokasi atau pergi/i;
+const INTERACTION_TIMEOUT_RE = /did not get a response within \d+ms/i;
 
 const collectComponentTexts = (node, output = []) => {
     if (!node || typeof node !== 'object') return output;
@@ -41,6 +44,21 @@ const messageText = (msg) => {
     return [msg.content || '', ...embeds, ...collectComponentTexts(msg.components || [])]
         .filter(Boolean)
         .join('\n');
+};
+
+// custom_id Adventure berakhiran UUID/session yang berubah tiap edit
+// (`adv:explore|<uuid>`, `adv:route:<id>:safe|<uuid>`). Dedupe harus memakai
+// aksi stabilnya, bukan string lengkap, supaya tidak klik berulang tiap update.
+const stableActionId = (id) => {
+    const value = String(id || '');
+    if (value.startsWith('adv:explore')) return 'adv:explore';
+    if (value.startsWith('adv:route:')) return value.includes(':bold') ? 'adv:route:bold' : 'adv:route:safe';
+    if (value.startsWith('adv:fight')) return 'adv:fight';
+    if (value.startsWith('adv:flee')) return 'adv:flee';
+    if (value.startsWith('adv:hub')) return 'adv:hub';
+    if (value.startsWith('adv:map')) return 'adv:map';
+    if (value.startsWith('adv:journal')) return 'adv:journal';
+    return value.split('|')[0];
 };
 
 const interactionText = (result) => {
@@ -142,6 +160,85 @@ module.exports = (state, configManager, commandSender) => ({
         if (!routes.length) return null;
         const want = preference === 'bold' ? ':bold' : ':safe';
         return routes.find(button => String(button.custom_id || button.customId || '').includes(want)) || routes[0];
+    },
+
+    findButtonForAction(msg, action) {
+        const value = String(action || '');
+        if (value.startsWith('adv:route:')) {
+            return this.findRouteButton(msg.components, value.endsWith(':bold') ? 'bold' : 'safe');
+        }
+        return this.findButtonByPrefix(msg.components, value);
+    },
+
+    // Fork v14 resolveMessageComponent hanya membaca action row top-level;
+    // tombol di dalam Container (type 17) tidak ketemu. Kirim interaksi langsung.
+    async clickButtonDirect(msg, customId, timeout = 5000) {
+        const body = buildComponentInteraction({
+            applicationId: msg.applicationId ?? msg.author?.id,
+            nonce: createNonce(),
+            guildId: msg.guildId ?? undefined,
+            channelId: msg.channelId,
+            messageId: msg.id,
+            messageFlags: msg.flags?.bitfield ?? 0,
+            sessionId: msg.client?.sessionId,
+            componentType: ComponentType.Button,
+            customId
+        });
+        return sendInteraction(msg.client, body, timeout);
+    },
+
+    // Snapshot pesan bisa basi: Lucy mengedit pesan dan mengganti custom_id
+    // sebelum klik dieksekusi. Kalau tombol lama tidak ada, fetch ulang pesan
+    // dan klik tombol aksi yang sama pada state terbaru.
+    async clickButtonSafe(msg, buttonId, action) {
+        try {
+            return await msg.clickButton(buttonId);
+        } catch (error) {
+            const message = String(error?.message || '');
+            if (INTERACTION_TIMEOUT_RE.test(message)) {
+                log.info(`${accountPrefix(state)}⏳ Adventure: interaksi ${action} terkirim (respons timeout, dianggap sukses).`);
+                return undefined;
+            }
+            if (!/not found on message/i.test(message)) throw error;
+
+            // Tombol di dalam Container (type 17) tidak terlihat oleh resolver
+            // fork; coba kirim interaksi langsung dengan custom_id yang sama.
+            if (msg.client?.sessionId && msg.channelId) {
+                try {
+                    log.info(`${accountPrefix(state)}🔁 Adventure: kirim interaksi langsung untuk ${action}.`);
+                    return await this.clickButtonDirect(msg, buttonId);
+                } catch (directError) {
+                    const directMessage = String(directError?.message || '');
+                    if (INTERACTION_TIMEOUT_RE.test(directMessage)) {
+                        log.info(`${accountPrefix(state)}⏳ Adventure: interaksi ${action} terkirim (respons timeout, dianggap sukses).`);
+                        return undefined;
+                    }
+                    if (!/not found|invalid|unknown|expired/i.test(directMessage)) throw directError;
+                }
+            }
+
+            let fresh = null;
+            try { fresh = await msg.fetch(); } catch (_) { fresh = null; }
+            if (!fresh) throw error;
+            const freshButton = this.findButtonForAction(fresh, action);
+            if (!freshButton) {
+                log.info(`${accountPrefix(state)}🔁 Adventure: tombol ${action} sudah berubah; menunggu update berikutnya.`);
+                return null;
+            }
+            const freshId = freshButton.custom_id || freshButton.customId;
+            log.info(`${accountPrefix(state)}🔁 Adventure: klik ulang ${action} di pesan terbaru.`);
+            if (fresh.client?.sessionId && fresh.channelId) {
+                try { return await this.clickButtonDirect(fresh, freshId); } catch (error2) {
+                    if (INTERACTION_TIMEOUT_RE.test(String(error2?.message || ''))) return undefined;
+                }
+            }
+            try {
+                return await fresh.clickButton(freshId);
+            } catch (error3) {
+                if (INTERACTION_TIMEOUT_RE.test(String(error3?.message || ''))) return undefined;
+                throw error3;
+            }
+        }
     },
 
     matchesTarget(msg, settings = this.getSettings()) {
@@ -266,18 +363,21 @@ module.exports = (state, configManager, commandSender) => ({
 
     clickOnce(msg, button) {
         const buttonId = button.custom_id || button.customId;
+        const action = stableActionId(buttonId);
         const now = Date.now();
         const last = state.adventureLastClick;
-        if (last && last.id === buttonId && now - last.at < CLICK_DEDUPE_MS) return false;
-        state.adventureLastClick = { id: buttonId, at: now };
+        if (last && last.action === action && now - last.at < CLICK_DEDUPE_MS) return false;
+        state.adventureLastClick = { action, id: buttonId, at: now };
         // Klik = interaction, bukan command teks. Pakai antrian klik terpisah
         // supaya tidak menunggu cooldown/antrian command (terasa lebih cepat).
         this.clickRunner()(async () => {
             const waited = Date.now() - now;
             if (waited > 250) log.info(`${accountPrefix(state)}⏱️ Adventure click tertunda ${waited}ms (antrian).`);
-            await msg.clickButton(buttonId);
+            await this.clickButtonSafe(msg, buttonId, action);
         }).catch(error => {
-            log.error(`${accountPrefix(state)}Adventure click error: ${error.message}`);
+            const message = String(error?.message || error);
+            const level = /not found on message/i.test(message) ? 'warn' : 'error';
+            log[level](`${accountPrefix(state)}Adventure click error: ${message}`);
         });
         return true;
     },
@@ -297,11 +397,12 @@ module.exports = (state, configManager, commandSender) => ({
     async clickFlee(msg, fleeButton) {
         if (!fleeButton || fleeButton.disabled === true) return false;
         const fleeId = fleeButton.custom_id || fleeButton.customId;
+        const fleeAction = stableActionId(fleeId);
         const now = Date.now();
-        if (state.adventureLastClick?.id === fleeId && now - state.adventureLastClick.at < CLICK_DEDUPE_MS) return false;
-        state.adventureLastClick = { id: fleeId, at: now };
+        if (state.adventureLastClick?.action === fleeAction && now - state.adventureLastClick.at < CLICK_DEDUPE_MS) return false;
+        state.adventureLastClick = { action: fleeAction, id: fleeId, at: now };
         try {
-            await this.clickRunner()(() => msg.clickButton(fleeId));
+            await this.clickRunner()(() => this.clickButtonSafe(msg, fleeId, fleeAction));
             log.success(`${accountPrefix(state)}🏃 ACTION: Kabur.`);
             return true;
         } catch (error) {
@@ -313,13 +414,18 @@ module.exports = (state, configManager, commandSender) => ({
     async clickFight(msg, fightButton, fleeButton) {
         if (!fightButton || fightButton.disabled === true) return this.clickFlee(msg, fleeButton);
         const fightId = fightButton.custom_id || fightButton.customId;
+        const fightAction = stableActionId(fightId);
         const now = Date.now();
-        if (state.adventureLastClick?.id === fightId && now - state.adventureLastClick.at < CLICK_DEDUPE_MS) return false;
-        state.adventureLastClick = { id: fightId, at: now };
+        if (state.adventureLastClick?.action === fightAction && now - state.adventureLastClick.at < CLICK_DEDUPE_MS) return false;
+        state.adventureLastClick = { action: fightAction, id: fightId, at: now };
 
         let result = null;
         try {
-            result = await this.clickRunner()(() => msg.clickButton(fightId));
+            result = await this.clickRunner()(() => this.clickButtonSafe(msg, fightId, fightAction));
+            if (result === null) {
+                this.cancelEncounterTimer();
+                return true;
+            }
             log.success(`${accountPrefix(state)}⚔️ ACTION: Bertarung.`);
         } catch (error) {
             log.warn(`${accountPrefix(state)}Klik Bertarung gagal: ${error.message}`);

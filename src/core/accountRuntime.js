@@ -8,6 +8,7 @@ const createGemsManager = require('../managers/gems');
 const { normalizeGemsSettings } = createGemsManager;
 const createRestManager = require('../managers/rest');
 const { normalizeRestSettings } = createRestManager;
+const { normalizeIdentity } = require('../identity');
 const createCommandSender = require('../managers/command');
 const { normalizeOtherCommands, normalizeFixedCommands, lockFixedDelay } = require('../managers/commandSlots');
 const createLoopManager = require('../managers/loop');
@@ -89,6 +90,16 @@ const ensureRuntimeShape = (config = {}) => {
     config.settings.cookie = normalizeCookieSettings(config.settings.cookie);
     config.settings.blackjack = normalizeBlackjackSettings(config.settings.blackjack);
     config.settings.rest = normalizeRestSettings(config.settings.rest);
+    config.settings.autoRelogin = config.settings.autoRelogin !== false;
+    config.settings.proxy = config.settings.proxy || { enabled: false, url: '' };
+    if (typeof config.settings.proxy.enabled !== 'boolean') config.settings.proxy.enabled = false;
+    config.settings.proxy.url = String(config.settings.proxy.url || '').trim();
+    config.settings.identity = normalizeIdentity(config.settings.identity);
+    config.settings.identityUserAgent = String(config.settings.identityUserAgent || '').trim();
+    config.settings.startupDelayMs = Number.isFinite(Number(config.settings.startupDelayMs))
+        ? Math.max(0, Math.min(60000, Number(config.settings.startupDelayMs)))
+        : 7000;
+    config.settings.debugLucyMessages = config.settings.debugLucyMessages === true;
     config.settings.adventure = config.settings.adventure || { enabled: false, channelId: '', route: 'safe' };
     if (config.settings.adventure.route !== 'bold') config.settings.adventure.route = 'safe';
     delete config.settings.adventure.guildId;
@@ -216,6 +227,17 @@ const createRuntimeConfigManager = (state, filePath) => ({
 });
 
 
+const DEFAULT_STARTUP_DELAY_MS = 7000;
+const MAX_STARTUP_DELAY_MS = 60000;
+
+// Sisa waktu tunggu setelah client ready sebelum grinding dimulai.
+const startupWaitMs = (readyAt, delayMs, now = Date.now()) => {
+    const delay = Math.max(0, Math.min(MAX_STARTUP_DELAY_MS, Number(delayMs) || 0));
+    const ready = Number(readyAt) || 0;
+    if (!ready) return delay;
+    return Math.max(0, delay - (now - ready));
+};
+
 module.exports = function createAccountRuntime({ config, filePath, sharedStats }) {
     const accountId = getAccountIdFromToken(config.token);
     const state = createRuntimeState({ config, sharedStats });
@@ -291,7 +313,34 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
         catch (error) { log.error(`${accountPrefix(state)}❌ Penjadwal Cookie gagal dimulai: ${error.message}`); }
         try { blackjackManager.start(); }
         catch (error) { log.error(`${accountPrefix(state)}❌ Blackjack gagal dimulai: ${error.message}`); }
+        try { monsterCatcherManager?.start?.(); }
+        catch (error) { log.error(`${accountPrefix(state)}❌ Monster Catcher gagal dimulai: ${error.message}`); }
         return true;
+    };
+
+    const startupDelayMs = () => {
+        const value = Number(state.config?.settings?.startupDelayMs);
+        return Number.isFinite(value) ? Math.max(0, Math.min(MAX_STARTUP_DELAY_MS, value)) : DEFAULT_STARTUP_DELAY_MS;
+    };
+
+    const scheduleActivate = (source = 'ready') => {
+        const waitMs = startupWaitMs(state.clientReadyAt, startupDelayMs());
+        if (state.readyStartupTimer) {
+            clearTimeout(state.readyStartupTimer);
+            state.readyStartupTimer = null;
+        }
+        if (waitMs <= 0) {
+            activateReadyRuntime(source);
+            return;
+        }
+        log.info(`${accountPrefix(state)}⏳ Menunggu ${Math.ceil(waitMs / 1000)}s setelah ready sebelum grinding...`);
+        state.readyStartupTimer = setTimeout(() => {
+            state.readyStartupTimer = null;
+            if (!state.config.botStatus?.running || state.config.botStatus?.paused) return;
+            if (!state.client?.isReady()) return;
+            activateReadyRuntime(source);
+        }, waitMs);
+        if (typeof state.readyStartupTimer.unref === 'function') state.readyStartupTimer.unref();
     };
 
     const startLoopsWhenReady = () => {
@@ -303,9 +352,9 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
                 return;
             }
             if (state.client?.isReady()) {
-                activateReadyRuntime('ready');
                 clearInterval(state.readyLoopWatcher);
                 state.readyLoopWatcher = null;
+                scheduleActivate('ready');
             }
         }, 1000);
     };
@@ -445,7 +494,7 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
 
             if (!wasRuntimeRunning || !loopsActive) {
                 if (!wasRuntimeRunning) log.info(`${accountPrefix(state)}▶️ Melanjutkan sisa fitur akun paralel.`);
-                activateReadyRuntime(wasRuntimeRunning ? 'reconcile' : 'start');
+                scheduleActivate(wasRuntimeRunning ? 'reconcile' : 'start');
             }
         },
         startOtherCommand(index) {
@@ -479,6 +528,10 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
             return true;
         },
         pause() {
+            if (state.readyStartupTimer) {
+                clearTimeout(state.readyStartupTimer);
+                state.readyStartupTimer = null;
+            }
             const wasRuntimeRunning = runtimeRunning;
             const statusChanged = !!state.config.botStatus?.running || !state.config.botStatus?.paused;
             runtimeRunning = false;
@@ -499,6 +552,10 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
             loopManager.stopOtherCommands();
             if (state.readyLoopWatcher) clearInterval(state.readyLoopWatcher);
             state.readyLoopWatcher = null;
+            if (state.readyStartupTimer) {
+                clearTimeout(state.readyStartupTimer);
+                state.readyStartupTimer = null;
+            }
             otherCommandReadyWatchers.forEach(watcher => clearInterval(watcher));
             otherCommandReadyWatchers.clear();
             huntbot2Manager?.stop?.();
@@ -590,4 +647,6 @@ module.exports = function createAccountRuntime({ config, filePath, sharedStats }
 
 module.exports.getAccountIdFromToken = getAccountIdFromToken;
 module.exports.ensureRuntimeShape = ensureRuntimeShape;
+module.exports.startupWaitMs = startupWaitMs;
+module.exports.DEFAULT_STARTUP_DELAY_MS = DEFAULT_STARTUP_DELAY_MS;
 module.exports.dropOwOConfig = dropOwOConfig;

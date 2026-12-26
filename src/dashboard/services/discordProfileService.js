@@ -1,4 +1,5 @@
-const https = require('https');
+const { ProxyAgent } = require('undici');
+const { buildIdentity } = require('../../identity');
 
 // Jangan pernah log token mentah. Cukup panjangnya untuk diagnosa.
 function maskToken(token) {
@@ -34,7 +35,7 @@ function hintForStatus(status, error = {}) {
     return 'Gagal mengambil data akun dari Discord.';
 }
 
-function fetchCurrentProfile(token) {
+function fetchCurrentProfile(token, options = {}) {
     const tokenValue = String(token || '').trim();
     if (!tokenValue) {
         const error = new Error('Token kosong.');
@@ -43,45 +44,42 @@ function fetchCurrentProfile(token) {
         return Promise.reject(error);
     }
 
-    const options = {
-        hostname: 'discord.com',
-        path: '/api/v9/users/@me',
+    const proxy = String(options.proxy || process.env.LUCY_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
+    const dispatcher = proxy ? new ProxyAgent(proxy) : undefined;
+    const identity = buildIdentity(options.identity || 'chrome', options.identityUserAgent || '');
+
+    return fetch('https://discord.com/api/v9/users/@me', {
         method: 'GET',
         headers: {
             'Authorization': tokenValue,
             'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            'User-Agent': identity.headers['user-agent'],
+            'X-Super-Properties': identity.superProperties
+        },
+        ...(dispatcher ? { dispatcher } : {})
+    }).then(async (response) => {
+        const data = await response.text();
+        if (!response.ok) {
+            const headers = {};
+            response.headers.forEach((value, key) => { headers[key] = value; });
+            throw createDiscordHttpError(response.status, data, headers, tokenValue);
         }
-    };
-
-    return new Promise((resolve, reject) => {
-        const request = https.request(options, (response) => {
-            let data = '';
-            response.on('data', (chunk) => { data += chunk; });
-            response.on('end', () => {
-                const status = response.statusCode || 0;
-                if (status < 200 || status >= 300) {
-                    return reject(createDiscordHttpError(status, data, response.headers, tokenValue));
-                }
-                try {
-                    resolve(data ? JSON.parse(data) : {});
-                } catch {
-                    const error = new Error(`Respons Discord bukan JSON (HTTP ${status}): ${String(data).slice(0, 200)}`);
-                    error.status = status;
-                    error.code = 'BAD_JSON';
-                    error.body = String(data).slice(0, 500);
-                    error.token = maskToken(tokenValue);
-                    reject(error);
-                }
-            });
-        });
-
-        request.on('error', (error) => {
+        try {
+            return data ? JSON.parse(data) : {};
+        } catch {
+            const error = new Error(`Respons Discord bukan JSON (HTTP ${response.status}): ${String(data).slice(0, 200)}`);
+            error.status = response.status;
+            error.code = 'BAD_JSON';
+            error.body = String(data).slice(0, 500);
+            error.token = maskToken(tokenValue);
+            throw error;
+        }
+    }).catch((error) => {
+        if (!error.status) {
             error.code = error.code || 'NETWORK_ERROR';
             error.token = maskToken(tokenValue);
-            reject(error);
-        });
-        request.end();
+        }
+        throw error;
     });
 }
 

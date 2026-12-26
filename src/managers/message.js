@@ -84,6 +84,7 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         if (!state.client?.isReady()) return;
         try {
             if (msg.partial) msg = await msg.fetch();
+            this.captureMessageDebug(msg);
             // Adventure diproses lebih dulu: klik tombol harus secepat mungkin,
             // jangan tertahan handler lain yang mungkin melakukan kerja berat.
             if (adventureManager) await adventureManager.handle(msg);
@@ -93,6 +94,10 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
             }
             if (monsterCatcherManager && typeof monsterCatcherManager.handle === 'function') {
                 await monsterCatcherManager.handle(msg);
+            }
+            // DM Huntbot2 bisa datang sebagai edit (mis. "selesai berburu").
+            if (huntbot2Manager && typeof huntbot2Manager.handle === 'function') {
+                await huntbot2Manager.handle(msg);
             }
         } catch (error) {
             log.error(`${accountPrefix(state)}Gagal memproses edit pesan: ${error.message}`);
@@ -110,11 +115,18 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
         // Adventure diproses lebih dulu agar klik tombol tidak tertahan handler lain.
         if (adventureManager) await adventureManager.handle(msg);
 
+        // DM Huntbot2 ("selesai berburu") diproses lebih dulu agar tidak
+        // tertahan MonsterCatcher/OCR.
+        const isDmMessage = !msg.guild;
+        if (isDmMessage && huntbot2Manager && typeof huntbot2Manager.handle === 'function') {
+            await huntbot2Manager.handle(msg);
+        }
+
         // Monster Catcher: mendeteksi sensor dan respons DM dari Bot Lucy.
         if (monsterCatcherManager && typeof monsterCatcherManager.handle === 'function') {
             await monsterCatcherManager.handle(msg);
         }
-        if (huntbot2Manager && typeof huntbot2Manager.handle === 'function') {
+        if (!isDmMessage && huntbot2Manager && typeof huntbot2Manager.handle === 'function') {
             await huntbot2Manager.handle(msg);
         }
         await this.handleControlCommands(msg);
@@ -134,7 +146,7 @@ module.exports = (state, configManager, emergencyHandler, loopManager, commandSe
     },
 
     captureMessageDebug(msg) {
-        const debug = state.config.settings?.messageDebug || {};
+        const debug = state.config?.settings?.messageDebug || {};
         if (debug.enabled !== true) return false;
 
         const targetId = String(debug.targetId || '').trim();

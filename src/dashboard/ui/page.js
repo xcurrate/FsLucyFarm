@@ -194,6 +194,7 @@ function renderPage(config) {
                 <div class="tb-spacer"></div>
                 <span class="tb-pill ${topbarStatusClass}"><span class="dot"></span> ${escapeHtml(topbarStatus)}</span>
                 <div class="tb-actions">
+                    <a class="tb-btn" href="/download/lucyfarm.zip" title="Unduh FsLucyFarm.zip">⬇ ZIP</a>
                     <button type="submit" form="configForm" name="action" value="${viewingProfileId ? 'startProfile' : 'start'}" class="tb-btn start">▶ START</button>
                     <button type="submit" form="configForm" name="action" value="${viewingProfileId ? 'pauseProfile' : 'pause'}" class="tb-btn pause">⏸ PAUSE</button>
                 </div>

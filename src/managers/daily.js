@@ -1,6 +1,7 @@
 const CONSTANTS = require('../constants');
 const log = require('../../logger');
 const { accountPrefix, removeInvisibleChars } = require('../utils');
+const { clickLucyButton } = require('./lucyButton');
 const { getPrimaryCommandChannelId } = require('./commandSlots');
 const { msUntilNextMidnightWib, wibDateKey, scheduleDaily } = require('./dailySchedule');
 
@@ -140,7 +141,7 @@ module.exports = function createDailyManager(state, configManager, commandSender
             if (button) {
                 const customId = button.custom_id || button.customId;
                 try {
-                    if (typeof msg.clickButton === 'function') await msg.clickButton(customId);
+                    if (typeof msg.clickButton === 'function') await clickLucyButton(msg, customId, { state, label: 'Daily' });
                     else if (typeof button.click === 'function') await button.click();
                     log.success(prefix() + 'Tombol daily diklik (' + customId + ').');
                 } catch (error) {

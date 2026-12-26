@@ -149,6 +149,62 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         return state.client.channels.cache.get(channelId) || state.client.channels.fetch(channelId).catch(() => null);
     };
 
+    let dmPollTimer = null;
+    let dmPollSince = 0;
+    let dmPollChannelId = null;
+
+    const stopDmPoll = () => {
+        if (dmPollTimer) clearInterval(dmPollTimer);
+        dmPollTimer = null;
+    };
+
+    const getLucyDmChannel = async () => {
+        if (dmPollChannelId) {
+            const cached = state.client?.channels?.cache?.get(dmPollChannelId);
+            if (cached) return cached;
+        }
+        if (!state.client?.users?.createDM) return null;
+        try {
+            const dm = await state.client.users.createDM(CONSTANTS.LUCY_BOT_ID);
+            if (dm) dmPollChannelId = dm.id;
+            return dm;
+        } catch (error) {
+            log.warn(`${prefix()}Gagal mendapatkan DM channel Lucy: ${error.message || error}`);
+            return null;
+        }
+    };
+
+    const checkDm = async () => {
+        if (!settings().enabled || !state.client?.isReady()) {
+            stopDmPoll();
+            return;
+        }
+        const dm = await getLucyDmChannel();
+        if (!dm) return;
+        try {
+            const messages = await dm.messages.fetch({ limit: 5 });
+            for (const msg of messages.values()) {
+                if (String(msg.author?.id) !== CONSTANTS.LUCY_BOT_ID) continue;
+                const created = Number(msg.createdTimestamp) || 0;
+                if (created && created < dmPollSince - 60_000) continue;
+                await handle(msg);
+            }
+        } catch (error) {
+            log.warn(`${prefix()}Poll DM gagal: ${error.message || error}`);
+        }
+    };
+
+    const startDmPoll = () => {
+        if (dmPollTimer || !settings().enabled || !state.client?.isReady()) return;
+        dmPollSince = Date.now();
+        const interval = Number(state.monsterCatcherDmPollIntervalOverrideMs) > 0
+            ? Number(state.monsterCatcherDmPollIntervalOverrideMs)
+            : 30_000;
+        dmPollTimer = setInterval(() => { checkDm().catch(() => { }); }, interval);
+        if (typeof dmPollTimer.unref === 'function') dmPollTimer.unref();
+        log.info(`${prefix()}Poll DM aktif (interval ${Math.round(interval / 1000)}s).`);
+    };
+
     const sendDm = async (text) => {
         if (!state.client?.isReady()) return false;
         if (commandSender?.send) {
@@ -322,13 +378,13 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         const text = messageText(msg);
         if (!text) return false;
 
-        // Sensor baru saat tidak ada catch berjalan: hanya terima dari channel DM Lucy yang dikonfigurasi.
+        // DM Lucy bisa punya channel id berbeda per akun; jangan menolak sensor
+        // hanya karena berbeda dari dmChannelId config. Pakai channel aktual.
         const incomingChannelId = String(msg.channel?.id || msg.channelId || '');
+        if (incomingChannelId) mc.channelId = incomingChannelId;
         if (!mc.active && text.includes(SENSOR_TRIGGER_TEXT) && cfg.dmChannelId && incomingChannelId && incomingChannelId !== cfg.dmChannelId) {
-            log.info(`${prefix()}Sensor Lucy dari channel lain diabaikan (${incomingChannelId} ≠ ${cfg.dmChannelId}).`);
-            return false;
+            log.info(`${prefix()}DM channel berbeda dari config (${incomingChannelId} ≠ ${cfg.dmChannelId}); tetap diproses.`);
         }
-        if (mc.active && !mc.channelId && incomingChannelId) mc.channelId = incomingChannelId;
 
         // Konfirmasi selesai selalu diproses, apapun statusnya.
         if (text.includes(DONE_TRIGGER_TEXT)) {
@@ -370,10 +426,12 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         handle,
 
         async start() {
-            // Mon catcher pasif: tidak ada timer startup. DM Lucy langsung diproses di handle().
+            // Poll DM sebagai fallback bila event MESSAGE_CREATE DM terlewat.
+            startDmPoll();
         },
 
         stop() {
+            stopDmPoll();
             clearRetryTimer();
             if (mc.active && loopManager && typeof loopManager.resumeMonsterCatch === 'function') {
                 loopManager.resumeMonsterCatch();

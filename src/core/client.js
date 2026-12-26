@@ -1,12 +1,15 @@
-const { Client } = require('discord.js-selfbot-v13');
+const { Client, Events } = require('@trickstarcandina/discordjs-selfbot');
 const log = require('../../logger');
 const { accountPrefix } = require('../utils');
+const { buildIdentity } = require('../identity');
 const statsService = require('../services/stats');
 const CONSTANTS = require('../constants');
 
 const WATCHDOG_MS = 60_000;
 const STALE_MS = 120_000;
 const RETRY_MS = 300_000;
+const MAX_RETRY_MS = 60 * 60_000;
+const MAX_AUTO_RELOGIN_ATTEMPTS = 6;
 const GATEWAY_STALE_MS = 180_000;
 const GATEWAY_ACTIVE_WINDOW_MS = 10 * 60_000;
 
@@ -35,9 +38,16 @@ const shouldRestartForRecovery = (state, now = Date.now()) => {
     return lastEvent < Number(pending.requestedAt) && now - Number(pending.requestedAt) > 60_000;
 };
 
+// Toggle dashboard: default aktif; dimatikan user = jangan auto re-login/restart.
+const autoReloginEnabled = (state) => state.config?.settings?.autoRelogin !== false;
+
+// Backoff eksponensial: 5m, 10m, 20m, 40m, 60m, ... (maks 1 jam).
+const nextReconnectDelay = (attempts) => Math.min(RETRY_MS * 2 ** Math.max(0, Number(attempts) - 1), MAX_RETRY_MS);
+
 // True bila client perlu di-login ulang (belum ada / tidak ready terlalu lama).
 const shouldReconnect = (state, now = Date.now()) => {
     if (state.clientDeleted) return false;
+    if (state.clientAutoReloginDisabled) return false;
     if (now < (state.clientNextReconnectAt || 0)) return false;
     if (state.client?.isReady?.() === true) return false;
     const lastOk = state.clientReadyAt || state.clientCreatedAt || 0;
@@ -89,7 +99,16 @@ const describeDiscordError = (error) => {
 };
 
 module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Manager, dailyManager, cookieManager, blackjackManager) => ({
-    initialize() {
+    initialize({ auto = false } = {}) {
+        if (state.clientLoginInFlight) {
+            log.info(`${accountPrefix(state)}⏳ Login ulang sedang berjalan; permintaan baru diabaikan.`);
+            return false;
+        }
+        if (!auto) {
+            state.clientReconnectAttempts = 0;
+            state.clientAutoReloginDisabled = false;
+        }
+        state.clientLoginInFlight = true;
         state.clientDeleted = false;
         if (state.client) {
             log.warn(`${accountPrefix(state)}🔄 Merestart sesi Discord...`);
@@ -99,13 +118,30 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
             state.client = null;
         }
 
-        state.client = new Client({ checkUpdate: false });
+        try {
+            const proxySetting = state.config?.settings?.proxy;
+            const proxy = (proxySetting?.enabled && String(proxySetting.url || '').trim())
+                ? String(proxySetting.url).trim()
+                : (process.env.LUCY_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '');
+            const identity = buildIdentity(state.config?.settings?.identity || 'chrome', state.config?.settings?.identityUserAgent || '');
+            state.client = new Client({
+                checkUpdate: false,
+                ws: { properties: identity.properties },
+                http: { ...(proxy ? { agent: proxy } : {}), headers: identity.headers }
+            });
+        } catch (error) {
+            state.clientLoginInFlight = false;
+            throw error;
+        }
         state.clientCreatedAt = Date.now();
         state.clientReadyAt = 0;
 
-        state.client.on('ready', () => {
+        state.client.on(Events.ClientReady, () => {
             state.clientReadyAt = Date.now();
             state.clientLastEventAt = Date.now();
+            state.clientLoginInFlight = false;
+            state.clientReconnectAttempts = 0;
+            state.clientAutoReloginDisabled = false;
             state.accountUsername = state.client.user.tag || state.client.user.username || '';
             log.success(`${accountPrefix(state)}✅ Login Sukses: ${state.client.user.tag}`);
             log.info(`${accountPrefix(state)}🧩 Build: ${CONSTANTS.BUILD_TAG || 'unknown'}`);
@@ -160,16 +196,17 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
         if (state.client.ws?.on) {
             state.client.ws.on('shardDisconnect', (event, id) => log.warn(`${accountPrefix(state)}🔌 Shard ${id} disconnect code=${event?.code ?? '-'} reason=${event?.reason || '-'}`));
             state.client.ws.on('shardResume', (id, replayed) => log.info(`${accountPrefix(state)}🔌 Shard ${id} resume replayed=${replayed}`));
-            state.client.ws.on('shardReconnect', id => log.warn(`${accountPrefix(state)}🔌 Shard ${id} reconnect`));
             state.client.ws.on('shardError', (error, id) => log.warn(`${accountPrefix(state)}🔌 Shard ${id} error: ${error?.message || error}`));
         }
 
         if (state.activeToken && state.activeToken.length > 20) {
             state.client.login(state.activeToken).catch(e => {
-                state.clientNextReconnectAt = Date.now() + RETRY_MS;
+                state.clientLoginInFlight = false;
+                state.clientNextReconnectAt = Date.now() + nextReconnectDelay(state.clientReconnectAttempts || 1);
                 log.error(`${accountPrefix(state)}❌ Login gagal: ${describeDiscordError(e)} | token=${maskToken(state.activeToken)} | accountId=${state.accountId || '-'}`);
             });
         } else {
+            state.clientLoginInFlight = false;
             log.error(`${accountPrefix(state)}❌ Tidak ada token yang valid di config! token=${maskToken(state.activeToken)} | accountId=${state.accountId || '-'}`);
         }
 
@@ -181,36 +218,35 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
     // bisa diterima. Berjalan juga saat akun paused.
     startWatchdog() {
         if (state.clientWatchdog) return;
+        const autoRestart = (reason) => {
+            if (state.clientAutoReloginDisabled) return false;
+            const attempts = (state.clientReconnectAttempts || 0) + 1;
+            if (attempts > MAX_AUTO_RELOGIN_ATTEMPTS) {
+                state.clientAutoReloginDisabled = true;
+                log.error(`${accountPrefix(state)}⛔ Auto re-login dihentikan setelah ${MAX_AUTO_RELOGIN_ATTEMPTS} percobaan. Periksa token/config, lalu START manual.`);
+                return false;
+            }
+            state.clientReconnectAttempts = attempts;
+            const delay = nextReconnectDelay(attempts);
+            state.clientNextReconnectAt = Date.now() + delay;
+            log.warn(`${accountPrefix(state)}🔄 ${reason} (percobaan ${attempts}/${MAX_AUTO_RELOGIN_ATTEMPTS}, retry berikutnya ${Math.round(delay / 60_000)} menit)...`);
+            return true;
+        };
         state.clientWatchdog = setInterval(() => {
-            if (state.clientDeleted) return;
-            if (shouldReconnect(state)) {
-                log.warn(`${accountPrefix(state)}🔄 Sesi Discord tidak ready; login ulang otomatis...`);
-                state.clientNextReconnectAt = Date.now() + RETRY_MS;
-                try {
-                    this.initialize();
-                } catch (error) {
-                    log.error(`${accountPrefix(state)}❌ Login ulang otomatis gagal: ${error.message}`);
-                }
+            if (state.clientDeleted || state.clientAutoReloginDisabled || !autoReloginEnabled(state)) return;
+            if (shouldReconnect(state) && autoRestart('Sesi Discord tidak ready; login ulang otomatis')) {
+                try { this.initialize({ auto: true }); }
+                catch (error) { log.error(`${accountPrefix(state)}❌ Login ulang otomatis gagal: ${error.message}`); }
                 return;
             }
-            if (shouldRestartGateway(state, Date.now())) {
-                log.warn(`${accountPrefix(state)}🔄 Tidak ada event Discord >3 menit saat grinding aktif; restart sesi (kemungkinan gateway zombie)...`);
-                state.clientNextReconnectAt = Date.now() + RETRY_MS;
-                try {
-                    this.initialize();
-                } catch (error) {
-                    log.error(`${accountPrefix(state)}❌ Restart sesi (gateway) gagal: ${error.message}`);
-                }
+            if (shouldRestartGateway(state, Date.now()) && autoRestart('Tidak ada event Discord >3 menit saat grinding aktif; restart sesi (kemungkinan gateway zombie)')) {
+                try { this.initialize({ auto: true }); }
+                catch (error) { log.error(`${accountPrefix(state)}❌ Restart sesi (gateway) gagal: ${error.message}`); }
                 return;
             }
-            if (shouldRestartForRecovery(state, Date.now())) {
-                log.warn(`${accountPrefix(state)}🔄 Probe linv tidak dibalas & tidak ada event Discord >60s; restart sesi...`);
-                state.clientNextReconnectAt = Date.now() + RETRY_MS;
-                try {
-                    this.initialize();
-                } catch (error) {
-                    log.error(`${accountPrefix(state)}❌ Restart sesi (recovery) gagal: ${error.message}`);
-                }
+            if (shouldRestartForRecovery(state, Date.now()) && autoRestart('Probe linv tidak dibalas & tidak ada event Discord >60s; restart sesi')) {
+                try { this.initialize({ auto: true }); }
+                catch (error) { log.error(`${accountPrefix(state)}❌ Restart sesi (recovery) gagal: ${error.message}`); }
             }
         }, WATCHDOG_MS);
         if (typeof state.clientWatchdog.unref === 'function') state.clientWatchdog.unref();
@@ -219,6 +255,7 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
     // Hentikan watchdog + client (dipakai saat logout/hapus profil).
     stop() {
         state.clientDeleted = true;
+        state.clientLoginInFlight = false;
         if (state.clientWatchdog) clearInterval(state.clientWatchdog);
         state.clientWatchdog = null;
         if (state.client) {
@@ -229,6 +266,10 @@ module.exports = (state, configManager, messageHandler, voiceManager, huntbot2Ma
 });
 
 module.exports.shouldReconnect = shouldReconnect;
+module.exports.autoReloginEnabled = autoReloginEnabled;
+module.exports.nextReconnectDelay = nextReconnectDelay;
+module.exports.MAX_RETRY_MS = MAX_RETRY_MS;
+module.exports.MAX_AUTO_RELOGIN_ATTEMPTS = MAX_AUTO_RELOGIN_ATTEMPTS;
 module.exports.maskToken = maskToken;
 module.exports.classifyLoginError = classifyLoginError;
 module.exports.describeDiscordError = describeDiscordError;

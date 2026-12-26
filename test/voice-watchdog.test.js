@@ -9,6 +9,10 @@ test('voice watchdog rejoin saat koneksi hilang/destroyed/disconnected', () => {
     assert.equal(shouldRejoinVoice(state, { state: { status: 'destroyed' } }), true);
     assert.equal(shouldRejoinVoice(state, { state: { status: 'disconnected' } }), true);
     assert.equal(shouldRejoinVoice(state, { state: { status: 'ready' } }), false);
+    // v14: connection.status numerik (0=CONNECTED, 4=DISCONNECTED).
+    assert.equal(shouldRejoinVoice(state, { status: 4 }), true);
+    assert.equal(shouldRejoinVoice(state, { status: 0 }), false);
+    assert.equal(shouldRejoinVoice(state, { status: 2 }), false);
 });
 
 test('voice watchdog tidak rejoin tanpa target / client belum ready', () => {

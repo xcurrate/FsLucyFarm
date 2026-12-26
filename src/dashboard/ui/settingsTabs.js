@@ -103,7 +103,7 @@ module.exports = function createSettingsTabs({ escapeHtml }) {
 
     function renderAdvancedSettings({ config, messageDebug }) {
         return `
-${renderRestSettings(config.settings?.rest)}
+${renderRestSettings(config.settings?.rest, config.settings?.autoRelogin !== false, config.settings?.proxy || {}, config.settings?.identity || 'chrome', config.settings?.identityUserAgent || '', config.settings?.startupDelayMs ?? 7000)}
 
                     <div id="tab-message-debug" class="tab-content">
                         <div class="category-heading">
@@ -141,7 +141,8 @@ ${renderRestSettings(config.settings?.rest)}
         `;
     }
 
-    function renderRestSettings(rest = {}) {
+    function renderRestSettings(rest = {}, autoRelogin = true, proxy = {}, identity = 'chrome', identityUserAgent = '', startupDelayMs = 7000) {
+        const startupDelaySeconds = Math.max(0, Math.min(60, Math.round((Number(startupDelayMs) || 0) / 1000)));
         const schedule = rest.schedule || {};
         const budget = rest.budget || {};
         const budgetHours = Number.isFinite(Number(budget.maxMinutes)) ? Number(budget.maxMinutes) / 60 : 3;
@@ -158,6 +159,43 @@ ${renderRestSettings(config.settings?.rest)}
                         <div class="card">
                             <label>📊 STATUS ISTIRAHAT</label>
                             <div id="restStatus" class="input-hint">Memuat status...</div>
+                        </div>
+
+                        <div class="card">
+                            <label>🔐 AUTO RE-LOGIN (SESI DISCORD)</label>
+                            <div class="toggle-row">
+                                <span>Aktifkan login ulang otomatis saat sesi stale</span>
+                                <input type="checkbox" name="autoReloginEnabled" ${autoRelogin ? 'checked' : ''}>
+                                <input type="hidden" name="autoReloginPresent" value="1">
+                            </div>
+                            <div class="input-hint">Jika dimatikan, sesi yang mati tidak akan login ulang otomatis (lebih aman dari spam); START manual dari dashboard/Discord tetap bekerja. Saat aktif: backoff 5m→10m→20m→40m→1j, maksimal 6 percobaan.</div>
+                        </div>
+
+                        <div class="card">
+                            <label>🌐 PROXY (HTTP/HTTPS)</label>
+                            <div class="toggle-row">
+                                <span>Aktifkan proxy untuk REST, QR login, dan gateway</span>
+                                <input type="checkbox" name="proxyEnabled" ${proxy.enabled ? 'checked' : ''}>
+                                <input type="hidden" name="proxyPresent" value="1">
+                            </div>
+                            <label>Proxy URL</label>
+                            <input type="text" name="proxyUrl" value="${escapeHtml(proxy.url || '')}" placeholder="http://user:pass@host:port">
+                            <div class="input-hint">Dipakai untuk REST (http.agent), exchange QR, dan WebSocket gateway (global-agent). Gunakan proxy HTTP/HTTPS residential + sticky session (mis. 9proxy). Kosongkan untuk tanpa proxy. Jangan pakai SOCKS5.</div>
+                            <label>Identitas Client (sesuai asal token)</label>
+                            <select name="identity">
+                                ${[['chrome','Chrome (Windows)'],['brave','Brave (Windows)'],['edge','Microsoft Edge (Windows)'],['firefox','Firefox (Windows)'],['discord_desktop','Discord Desktop (Windows app)'],['android','Discord Android (app/Termux)'],['chrome_android','Chrome (Android)']].map(([v, l]) => `<option value="${v}" ${identity === v ? 'selected' : ''}>${l}</option>`).join('')}
+                            </select>
+                            <div class="input-hint">Pilih sesuai asal token. Salah identitas (browser/os) membuat Discord mencabut token (4004/401). Contoh: token dari app Windows → Discord Desktop; token dari Chrome → Chrome (Windows); token dari HP → Discord Android / Chrome (Android).</div>
+                            <label>Custom User-Agent (opsional)</label>
+                            <input type="text" name="identityUserAgent" value="${escapeHtml(identityUserAgent)}" placeholder="Tempel UA persis dari browser asal token">
+                            <div class="input-hint">Jika diisi, browser/os dideteksi otomatis dari UA dan menimpa pilihan di atas. Contoh UA Chrome Android → browser Chrome, os Android.</div>
+                        </div>
+
+                        <div class="card">
+                            <label>🚀 JEDA SETELAH CLIENT READY</label>
+                            <label>Jeda sebelum grinding (detik)</label>
+                            <input type="number" min="0" max="60" step="1" name="startupDelaySeconds" value="${startupDelaySeconds}">
+                            <div class="input-hint">Bot menunggu sekian detik setelah login/ready sebelum mengirim command grinding. 0 = langsung. Default 7 detik.</div>
                         </div>
 
                         <div class="card">

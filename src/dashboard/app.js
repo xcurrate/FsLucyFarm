@@ -73,7 +73,8 @@ function createDashboardApp({ baseDir = resolveBaseDir() } = {}) {
         discordProfileService,
         state,
         slotPermissionManager,
-        logger
+        logger,
+        baseDir
     }));
 
     return { app, port };

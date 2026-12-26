@@ -135,7 +135,9 @@ module.exports = (state, configManager, loopManager) => {
             if (!matched && looksLikeLucyReply(text)) matched = true;
             const receivedAt = Date.now();
             const lagMs = msg.createdTimestamp ? receivedAt - Number(msg.createdTimestamp) : null;
-            log.info(`${accountPrefix(state)}🔎 linv msg ch=${msg.channel?.id || '-'} created=${msg.createdTimestamp || '-'} recv=${receivedAt} lag=${lagMs === null ? '-' : lagMs + 'ms'} match=${matched} text="${text.slice(0, 120)}"`);
+            if (state.config?.settings?.debugLucyMessages === true) {
+                log.info(`${accountPrefix(state)}🔎 linv msg ch=${msg.channel?.id || '-'} created=${msg.createdTimestamp || '-'} recv=${receivedAt} lag=${lagMs === null ? '-' : lagMs + 'ms'} match=${matched} text="${text.slice(0, 120)}"`);
+            }
             if (matched) {
                 resumeAfterRecovery();
                 return;

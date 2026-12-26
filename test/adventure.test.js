@@ -80,6 +80,90 @@ test('Auto Adventure clicks the same explore button only once (dedupe)', async (
     manager.stop();
 });
 
+test('Auto Adventure dedupe explore walau UUID berubah', async () => {
+    const { manager } = createManager();
+    const clicks = [];
+    const makeMsg = (suffix) => targetMessage({
+        components: [{ components: [{ custom_id: `adv:explore|${suffix}`, disabled: false }] }],
+        clickButton: async id => clicks.push(id)
+    });
+
+    await manager.handle(makeMsg('uuid-a'));
+    await manager.handle(makeMsg('uuid-b'));
+    assert.deepEqual(clicks, ['adv:explore|uuid-a'], 'aksi sama tidak diklik ulang saat UUID berubah');
+    manager.stop();
+});
+
+test('Auto Adventure dedupe rute walau route/session berubah', async () => {
+    const { manager } = createManager();
+    const clicks = [];
+    const makeMsg = (routeId, token) => targetMessage({
+        components: [{ components: [{ custom_id: `adv:route:${routeId}:safe|${token}`, label: 'Rute Aman', disabled: false }] }],
+        clickButton: async id => clicks.push(id)
+    });
+
+    await manager.handle(makeMsg('abc', 'tok1'));
+    await manager.handle(makeMsg('def', 'tok2'));
+    assert.deepEqual(clicks, ['adv:route:abc:safe|tok1'], 'rute safe tidak diklik ulang saat route/session berubah');
+    manager.stop();
+});
+
+test('Adventure retry klik tombol yang sudah berubah (stale message)', async () => {
+    const { manager } = createManager();
+    const clicks = [];
+    let attempts = 0;
+    const fresh = targetMessage({
+        components: [{ components: [{ custom_id: 'adv:explore|fresh', disabled: false }] }],
+        clickButton: async id => clicks.push(id)
+    });
+    const msg = targetMessage({
+        components: [{ components: [{ custom_id: 'adv:explore|old', disabled: false }] }],
+        clickButton: async () => {
+            attempts += 1;
+            throw new Error('Button adv:explore|old not found on message 123');
+        },
+        fetch: async () => fresh
+    });
+
+    await manager.handle(msg);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(attempts, 1);
+    assert.deepEqual(clicks, ['adv:explore|fresh'], 'klik ulang memakai custom_id terbaru');
+    manager.stop();
+});
+
+test('Adventure tidak error saat tombol lama hilang dan state sudah berubah', async () => {
+    const { manager } = createManager();
+    const clicks = [];
+    const fresh = targetMessage({
+        components: [{ components: [{ custom_id: 'adv:route:abc:safe|tok', label: 'Rute Aman', disabled: false }] }],
+        clickButton: async id => clicks.push(id)
+    });
+    const msg = targetMessage({
+        components: [{ components: [{ custom_id: 'adv:explore|old', disabled: false }] }],
+        clickButton: async () => { throw new Error('Button adv:explore|old not found on message 123'); },
+        fetch: async () => fresh
+    });
+
+    await manager.handle(msg);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(clicks, [], 'tidak mengklik aksi yang sudah tidak ada');
+    manager.stop();
+});
+
+test('Adventure menganggap interaksi timeout sebagai sukses (tidak ERR)', async () => {
+    const { manager } = createManager();
+    const msg = targetMessage({
+        components: [{ components: [{ custom_id: 'adv:explore|timeout', disabled: false }] }],
+        clickButton: async () => { throw new Error('Interaction 1 did not get a response within 5000ms'); }
+    });
+
+    const handled = await manager.handle(msg);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(handled, true);
+    manager.stop();
+});
+
 test('Auto Adventure memilih rute sesuai setting (safe default)', async () => {
     const { manager } = createManager();
     const clicks = [];

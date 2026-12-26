@@ -2,6 +2,7 @@ const { normalizeBoss2Settings } = require('../managers/boss2');
 const { normalizeGemsSettings } = require('../managers/gems');
 const { normalizeMonsterCatcherSettings } = require('../managers/monsterCatcher');
 const { normalizeRestSettings } = require('../managers/rest');
+const { normalizeIdentity } = require('../identity');
 const fs = require('fs');
 const path = require('path');
 const { safeJsonStringify } = require('../utils');
@@ -19,6 +20,16 @@ const ensureRuntimeShape = (config = {}) => {
     config.settings.lucyControl = config.settings.lucyControl || { start: 'lucy start', pause: 'lucy pause', allowIds: [], dynamicChannel: false };
     if (config.settings.lucyControl.dynamicChannel === undefined) config.settings.lucyControl.dynamicChannel = false;
     config.settings.rest = normalizeRestSettings(config.settings.rest);
+    config.settings.autoRelogin = config.settings.autoRelogin !== false;
+    config.settings.proxy = config.settings.proxy || { enabled: false, url: '' };
+    if (typeof config.settings.proxy.enabled !== 'boolean') config.settings.proxy.enabled = false;
+    config.settings.proxy.url = String(config.settings.proxy.url || '').trim();
+    config.settings.identity = normalizeIdentity(config.settings.identity);
+    config.settings.identityUserAgent = String(config.settings.identityUserAgent || '').trim();
+    config.settings.startupDelayMs = Number.isFinite(Number(config.settings.startupDelayMs))
+        ? Math.max(0, Math.min(60000, Number(config.settings.startupDelayMs)))
+        : 7000;
+    config.settings.debugLucyMessages = config.settings.debugLucyMessages === true;
     return config;
 };
 

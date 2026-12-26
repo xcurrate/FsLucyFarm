@@ -1030,3 +1030,124 @@ test('profile page disables premium-only features for a Reguler account', async 
         assert.match(premiumHtml, /name="other4DelayMax" value="16"/, 'Premium melihat Command Tetap 15-16 dtk');
     });
 });
+
+
+test('POST /save menyimpan toggle Auto Re-login', async () => {
+    await withDashboard(async (url, baseDir) => {
+        const headers = {
+            Authorization: authHeader(),
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Accept: 'application/json'
+        };
+        const on = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', autoReloginPresent: '1', autoReloginEnabled: 'on' })
+        });
+        assert.equal(on.status, 200);
+        let saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.autoRelogin, true);
+
+        const off = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', autoReloginPresent: '1' })
+        });
+        assert.equal(off.status, 200);
+        saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.autoRelogin, false);
+    });
+});
+
+
+test('GET /download/lucyfarm.zip mengirim file zip dari baseDir', async () => {
+    await withDashboard(async (url, baseDir) => {
+        fs.writeFileSync(path.join(baseDir, 'FsLucyFarm.zip'), Buffer.from('PK-test'));
+        const response = await fetch(`${url}/download/lucyfarm.zip`, { headers: { Authorization: authHeader() } });
+        assert.equal(response.status, 200);
+        assert.equal(await response.text(), 'PK-test');
+    });
+});
+
+
+test('POST /save menyimpan proxy dashboard', async () => {
+    await withDashboard(async (url, baseDir) => {
+        const headers = {
+            Authorization: authHeader(),
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Accept: 'application/json'
+        };
+        const on = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', proxyPresent: '1', proxyEnabled: 'on', proxyUrl: 'http://u:p@1.2.3.4:8080' })
+        });
+        assert.equal(on.status, 200);
+        let saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.deepEqual(saved.settings.proxy, { enabled: true, url: 'http://u:p@1.2.3.4:8080' });
+        assert.equal(process.env.LUCY_PROXY, 'http://u:p@1.2.3.4:8080');
+
+        const off = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', proxyPresent: '1', proxyUrl: 'http://u:p@1.2.3.4:8080' })
+        });
+        assert.equal(off.status, 200);
+        saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.proxy.enabled, false);
+        assert.equal(saved.settings.proxy.url, 'http://u:p@1.2.3.4:8080');
+        assert.equal(process.env.LUCY_PROXY, undefined);
+    });
+});
+
+
+test('POST /save menyimpan identitas client', async () => {
+    await withDashboard(async (url, baseDir) => {
+        const headers = {
+            Authorization: authHeader(),
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Accept: 'application/json'
+        };
+        const on = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', identity: 'discord_desktop' })
+        });
+        assert.equal(on.status, 200);
+        let saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.identity, 'discord_desktop');
+        const ua = 'Mozilla/5.0 (Linux; Android 10; Redmi Note 8 Build/QQ3A.200805.001) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.8219.7 Mobile Safari/537.36';
+        await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', identity: 'chrome_android', identityUserAgent: ua })
+        });
+        saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.identity, 'chrome_android');
+        assert.equal(saved.settings.identityUserAgent, ua);
+
+        const bad = await fetch(`${url}/save`, {
+            method: 'POST', headers,
+            body: new URLSearchParams({ action: 'save', identity: 'ngawur' })
+        });
+        assert.equal(bad.status, 200);
+        saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.identity, 'chrome');
+    });
+});
+
+
+test('POST /save menyimpan jeda startup setelah ready', async () => {
+    await withDashboard(async (url, baseDir) => {
+        const response = await fetch(`${url}/save`, {
+            method: 'POST',
+            headers: {
+                Authorization: authHeader(),
+                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                'X-Requested-With': 'XMLHttpRequest',
+                Accept: 'application/json'
+            },
+            body: new URLSearchParams({ action: 'save', startupDelaySeconds: '8' })
+        });
+        assert.equal(response.status, 200);
+        const saved = JSON.parse(fs.readFileSync(path.join(baseDir, 'config.json'), 'utf8'));
+        assert.equal(saved.settings.startupDelayMs, 8000);
+    });
+});

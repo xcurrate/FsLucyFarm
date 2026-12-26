@@ -1,8 +1,9 @@
 const express = require('express');
 const fs = require('fs');
+const path = require('path');
 const { describeRestStatus } = require('../managers/rest');
 const { applyTierPolicy } = require('./services/tierPolicy');
-function createDashboardRoutes({ configManager, fileService, profileManager, profilePin, uiComponents, logService, statsService, discordProfileService, state, slotPermissionManager, logger }) {
+function createDashboardRoutes({ configManager, fileService, profileManager, profilePin, uiComponents, logService, statsService, discordProfileService, state, slotPermissionManager, logger, baseDir }) {
     const router = express.Router();
 
     const isJsonRequest = (req) => req.get('X-Requested-With') === 'XMLHttpRequest'
@@ -240,19 +241,33 @@ function createDashboardRoutes({ configManager, fileService, profileManager, pro
         if (req.query.profileId && !requireProfileAccess(req.query.profileId, req, res)) return;
         const config = configManager.get();
         let token = config.token;
+        let proxy = '';
+        let identity = '';
+        let identityUserAgent = '';
 
         if (req.query.profileId) {
             const profilePath = profileManager.getProfilePath(String(req.query.profileId));
             if (fs.existsSync(profilePath)) {
                 const profileConfig = fileService.readJson(profilePath);
                 token = profileConfig.token || token;
+                const p = profileConfig.settings?.proxy;
+                if (p?.enabled && p.url) proxy = String(p.url).trim();
+                if (profileConfig.settings?.identity) identity = String(profileConfig.settings.identity);
+                if (profileConfig.settings?.identityUserAgent) identityUserAgent = String(profileConfig.settings.identityUserAgent);
             }
         }
         
+        if (!proxy) {
+            const p = config.settings?.proxy;
+            if (p?.enabled && p.url) proxy = String(p.url).trim();
+        }
+        if (!identity) identity = config.settings?.identity || 'chrome';
+        if (!identityUserAgent) identityUserAgent = config.settings?.identityUserAgent || '';
+
         if (!token) return res.status(400).json({ error: 'Tidak ada token.' });
 
         try {
-            const parsedData = await discordProfileService.fetchCurrentProfile(token);
+            const parsedData = await discordProfileService.fetchCurrentProfile(token, { proxy, identity, identityUserAgent });
             if (parsedData && parsedData.id && parsedData.username) {
                 profileManager.saveProfileMeta(
                     parsedData.id,
@@ -335,6 +350,14 @@ function createDashboardRoutes({ configManager, fileService, profileManager, pro
         } catch {
             res.status(500).send('Gagal membaca file log');
         }
+    });
+
+    router.get('/download/lucyfarm.zip', (req, res) => {
+        const zipPath = path.join(baseDir || process.cwd(), 'FsLucyFarm.zip');
+        if (!fs.existsSync(zipPath)) {
+            return res.status(404).send('FsLucyFarm.zip belum tersedia. Jalankan build/zip terlebih dahulu.');
+        }
+        res.download(zipPath, 'FsLucyFarm.zip');
     });
 
     router.get('/api/message-debug', (req, res) => {

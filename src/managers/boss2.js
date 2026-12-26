@@ -4,6 +4,7 @@ const path = require('path');
 const CONSTANTS = require('../constants');
 const log = require('../../logger');
 const { safeJsonStringify, removeInvisibleChars, accountPrefix, randomInt } = require('../utils');
+const { clickLucyButton } = require('./lucyButton');
 
 const MAX_TIMER_MS = 2147483647;
 const TEXT_KEYS = new Set(['content', 'title', 'description', 'name', 'value', 'label', 'text']);
@@ -346,6 +347,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
     state.boss2Timers = state.boss2Timers || new Set();
     state.boss2RewardChecks = state.boss2RewardChecks || new Map();
     state.boss2RewardImages = state.boss2RewardImages || new Map();
+    state.boss2RewardImageFailures = state.boss2RewardImageFailures || new Set();
 
     // Diinjeksi oleh test; runtime memakai implementasi nyata.
     const readRewards = typeof deps.readRewards === 'function'
@@ -387,11 +389,12 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
         }
     };
 
-    // Gambar reward yang sama = boss yang sama (repost `lgboss`/`lboss`);
-    // gambar berbeda = boss baru walau `endsAt` event-nya sama.
+    // Gambar reward dipakai untuk filter reward; hash juga fallback identitas
+    // bila `endsAt` tidak tersedia.
     const getRewardImage = async (msg) => {
         const url = findRewardImage(msg);
         if (!url) return null;
+        if (state.boss2RewardImageFailures.has(url)) return null;
         const cached = state.boss2RewardImages.get(url);
         if (cached) return cached;
         try {
@@ -403,6 +406,10 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
             }
             return entry;
         } catch (error) {
+            state.boss2RewardImageFailures.add(url);
+            if (state.boss2RewardImageFailures.size > REWARD_CHECK_CACHE_LIMIT) {
+                state.boss2RewardImageFailures.delete(state.boss2RewardImageFailures.values().next().value);
+            }
             log.warn(`${prefix()}Gagal mengambil gambar reward: ${error.message || error}`);
             return null;
         }
@@ -773,35 +780,54 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
             // Limit sudah reset; biarkan raid aktif lagi agar repost hash yang
             // sama bisa dilanjutkan tanpa mereset fightsDone.
             clearExpiredLimit(raid, now);
-            // Hash reward adalah identitas utama, bahkan saat `endsAt` berubah
-            // karena repost. `endsAt` hanya fallback bila gambar tidak tersedia.
+            // endsAt adalah identitas utama: repost event yang sama membawa
+            // timestamp berakhir yang sama. Hash reward hanya fallback/tie-breaker
+            // bila endsAt tidak tersedia, atau saat endsAt sama tetapi raid tidak
+            // aktif (Global Boss bisa berbagi endsAt).
+            const endsAtKnown = !!(info.endsAt && raid.bossEndsAt);
             const sameEndsAt = !!(info.endsAt && raid.bossEndsAt && info.endsAt === raid.bossEndsAt);
+            const hasRaid = !!raid.bossEndsAt || !!raid.messageId;
             const gateEnabled = settings.rewardGate?.enabled === true;
-            const image = (gateEnabled || sameEndsAt || !!raid.rewardImageHash) ? await getRewardImage(msg) : null;
-            // Hash yang sama tetap boss yang sama walau status sudah `ended`;
-            // ini mencegah repost setelah "kabur" memicu Fight kedua.
+            // Fetch gambar hanya bila perlu: filter reward, repost (endsAt sama),
+            // sudah punya hash, atau fallback identitas saat endsAt tidak ada.
+            const needHashForIdentity = hasRaid && (!endsAtKnown || (sameEndsAt && raid.status !== 'active'));
+            const image = (gateEnabled || needHashForIdentity)
+                ? await getRewardImage(msg)
+                : null;
             const sameHash = !!(raid.rewardImageHash && image?.hash
                 && image.hash === raid.rewardImageHash);
-            const sameBoss = sameHash || sameEndsAt;
             let isNewRaid;
-            if (sameBoss) {
-                if (sameHash) {
+            if (endsAtKnown && !sameEndsAt) {
+                // endsAt utama: timestamp berbeda = boss baru, walau gambar sama.
+                isNewRaid = true;
+            } else if (endsAtKnown && sameEndsAt) {
+                // Timestamp sama: raid aktif = repost boss yang sama. Bila raid
+                // tidak aktif, hash/messageId jadi tie-breaker (Global Boss bisa
+                // berbagi endsAt).
+                if (raid.status === 'active') {
+                    isNewRaid = false;
+                } else if (sameHash) {
                     isNewRaid = false;
                 } else if (raid.rewardImageHash && image?.hash) {
                     isNewRaid = image.hash !== raid.rewardImageHash;
                 } else {
                     isNewRaid = raid.status !== 'active' && msg.id !== raid.messageId;
                 }
+            } else if (sameHash) {
+                isNewRaid = false;
+            } else if (raid.rewardImageHash && image?.hash) {
+                isNewRaid = image.hash !== raid.rewardImageHash;
             } else {
                 isNewRaid = raid.messageId !== msg.id || raid.status !== 'active';
             }
+            const sameBoss = !isNewRaid;
             const hashIdentityNew = isNewRaid && !!image?.hash;
             const hashStatus = sameHash
                 ? 'sama'
                 : (raid.rewardImageHash && image?.hash ? 'beda' : (image?.hash ? 'baru' : 'n/a'));
-            log.info(`${prefix(kind)}Identitas boss: endsAt=${sameEndsAt ? 'sama' : 'beda'} ` +
-                `hash=${hashStatus} baru=${isNewRaid ? 'ya' : 'tidak'} ` +
-                `fights=${raid.fightsDone}/${settings.fightsPerBoss}`);
+            log.info(`${prefix(kind)}Identitas boss (${endsAtKnown ? 'endsAt' : 'hash'}): ` +
+                `endsAt=${sameEndsAt ? 'sama' : 'beda'} hash=${hashStatus} ` +
+                `baru=${isNewRaid ? 'ya' : 'tidak'} fights=${raid.fightsDone}/${settings.fightsPerBoss}`);
 
             // GATE 1 — masih tunggu defeated message (belum ada timestamp).
             // Global Boss tidak punya jadwal spawn, jadi spawn manual baru
@@ -900,7 +926,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
                     const pendingContext = { kind, key, raid, channelId: String(msg.channel?.id || msg.channelId || '') };
                     pendingTicketContexts.push(pendingContext);
                     try {
-                        await msg.clickButton(info.button.custom_id || info.button.customId);
+                        await clickLucyButton(msg, info.button.custom_id || info.button.customId);
                         log.info(`${prefix(kind)}⚔️ Klik Fight (target #${before + 1})`);
                     } catch (err) {
                         raid.awaitingTicketAfterFight = false;
@@ -973,7 +999,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
             if (ticket.isAlreadyFought && !ticket.isRepeatConfirmation && !raid.rewardImageHash) {
                 log.info(`${prefix(kind)}🎫 "sudah melawan boss ini" → Nggak ❌ (stop sampai boss defeated)`);
                 try {
-                    await msg.clickButton(settings.ticketNoId);
+                    await clickLucyButton(msg, settings.ticketNoId);
                 } catch (err) {
                     log.error(`${prefix(kind)}Gagal klik Nggak: ${err.message || err}`);
                 }
@@ -986,7 +1012,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
 
             // KASUS B — status bukan active → Nggak
             if (raid.status !== 'active') {
-                if (ticket.noActive) { try { await msg.clickButton(settings.ticketNoId); } catch (_) {} }
+                if (ticket.noActive) { try { await clickLucyButton(msg, settings.ticketNoId); } catch (_) {} }
                 raid.awaitingTicketAfterFight = false;
                 raid.ticketLastDecision = 'no';
                 raid.hashIdentityNew = false;
@@ -1017,7 +1043,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
                 }
                 if (raid.status !== 'active') {
                     if (ticket.noActive) {
-                        try { await msg.clickButton(settings.ticketNoId); } catch (_) {}
+                        try { await clickLucyButton(msg, settings.ticketNoId); } catch (_) {}
                     }
                     raid.awaitingTicketAfterFight = false;
                     raid.ticketLastDecision = 'no';
@@ -1033,7 +1059,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
             if (currentTicketLeft === null) {
                 log.warn(`${prefix(kind)}Tiket tidak tersedia dari prompt maupun channel privat; memilih Nggak agar tidak memakai tiket yang salah.`);
                 if (ticket.noActive) {
-                    try { await msg.clickButton(settings.ticketNoId); } catch (err) {
+                    try { await clickLucyButton(msg, settings.ticketNoId); } catch (err) {
                         log.error(`${prefix(kind)}Gagal menolak konfirmasi tanpa status tiket: ${err.message || err}`);
                     }
                 }
@@ -1062,7 +1088,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
                      `(raid=${raid.fightsDone}, prompt=${ticket.isAlreadyFought ? 1 : 0}, hash=${hashVerified ? 'yes' : 'no'}) ` +
                      `→ ${shouldAccept ? 'Iya ✅' : 'Nggak ❌'}`);
 
-            try { await msg.clickButton(targetId); }
+            try { await clickLucyButton(msg, targetId); }
             catch (err) {
                 log.error(`${prefix(kind)}Gagal klik ${targetId}: ${err.message || err}`);
                 raid.awaitingTicketAfterFight = false;
@@ -1198,6 +1224,7 @@ const createBoss2Manager = (state, configManager, deps = {}) => {
             state.boss2Timers.clear();
             state.boss2RewardChecks.clear();
             state.boss2RewardImages.clear();
+            state.boss2RewardImageFailures.clear();
             if (ticketStatusRequest) ticketStatusRequest.resolve(null);
             pendingTicketContexts.length = 0;
             for (const raid of state.boss2Raids.values()) {

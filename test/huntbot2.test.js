@@ -200,3 +200,37 @@ test('Huntbot2 tetap mengirim lhb saat istirahat', async () => {
 test('Huntbot command delay default 1 detik', () => {
     assert.equal(Huntbot2.COMMAND_DELAY_MS, 1000);
 });
+
+
+test('DM huntbot selesai dengan emoji/backtick tetap mengirim lucy autohunt', async () => {
+    const { manager, sent } = setup();
+    const handled = await manager.handle(lucyMessage(
+        '🎉 **|** huntbot sudah selesai berburu hewan silahkan gunakan command `lucy autohunt` untuk mengambil hasilnya!..',
+        { guild: null, channel: { id: 'dm-1', type: 'DM' } }
+    ));
+    assert.equal(handled, true);
+    assert.ok(sent.some(item => item.cmd === 'lucy autohunt'), 'expected lucy autohunt');
+});
+
+
+test('durationMsFromText menghitung durasi lhb', () => {
+    assert.equal(Huntbot2.durationMsFromText('1D'), 86400000);
+    assert.equal(Huntbot2.durationMsFromText('12H'), 43200000);
+    assert.equal(Huntbot2.durationMsFromText('30M'), 1800000);
+    assert.equal(Huntbot2.durationMsFromText('bad'), 86400000);
+});
+
+test('Poll DM otomatis mengirim lucy autohunt saat event DM terlewat', async () => {
+    const { state, manager, sent } = setup();
+    state.huntbotDmPollIntervalOverrideMs = 10;
+    const done = lucyMessage(
+        '🎉 **|** huntbot sudah selesai berburu hewan silahkan gunakan command `lucy autohunt` untuk mengambil hasilnya!..',
+        { createdTimestamp: Date.now() }
+    );
+    const dm = { id: 'dm-1', messages: { fetch: async () => new Map([['done', done]]) } };
+    state.client.users = { createDM: async () => dm };
+    manager.startDmPoll(1000);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(sent.some(item => item.cmd === 'lucy autohunt'), 'expected lucy autohunt via poll');
+    manager.stop();
+});

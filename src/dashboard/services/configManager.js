@@ -1,6 +1,7 @@
 const { normalizeBoss2Settings } = require('../../managers/boss2');
 const { normalizeGemsSettings } = require('../../managers/gems');
 const { normalizeRestSettings } = require('../../managers/rest');
+const { normalizeIdentity } = require('../../identity');
 const { normalizeSettings: normalizeHuntbot2Settings } = require('../../managers/Huntbot2');
 const { normalizeMonsterCatcherSettings } = require('../../managers/monsterCatcher');
 const { normalizeDailySettings } = require('../../managers/daily');
@@ -76,6 +77,16 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
         config.settings.cookie = normalizeCookieSettings(config.settings.cookie);
         config.settings.blackjack = normalizeBlackjackSettings(config.settings.blackjack);
         config.settings.rest = normalizeRestSettings(config.settings.rest);
+        config.settings.autoRelogin = config.settings.autoRelogin !== false;
+        config.settings.proxy = config.settings.proxy || { enabled: false, url: '' };
+        if (typeof config.settings.proxy.enabled !== 'boolean') config.settings.proxy.enabled = false;
+        config.settings.proxy.url = String(config.settings.proxy.url || '').trim();
+        config.settings.identity = normalizeIdentity(config.settings.identity);
+        config.settings.identityUserAgent = String(config.settings.identityUserAgent || '').trim();
+        config.settings.startupDelayMs = Number.isFinite(Number(config.settings.startupDelayMs))
+            ? Math.max(0, Math.min(60000, Number(config.settings.startupDelayMs)))
+            : 7000;
+        config.settings.debugLucyMessages = config.settings.debugLucyMessages === true;
         config.settings.adventure = config.settings.adventure || { enabled: false, channelId: '', route: 'safe' };
         if (config.settings.adventure.route !== 'bold') config.settings.adventure.route = 'safe';
         delete config.settings.adventure.guildId;
@@ -236,6 +247,33 @@ module.exports = function createConfigManager({ configPath, fileService, CONSTAN
                 maxSessionMinutes: body.restBudgetMaxSession
             }
         });
+
+        if (hasField('autoReloginPresent') || hasField('autoReloginEnabled')) {
+            config.settings.autoRelogin = this.toBool(body.autoReloginEnabled);
+        }
+        if (hasField('identity')) {
+            config.settings.identity = normalizeIdentity(body.identity);
+        }
+        if (hasField('identityUserAgent')) {
+            config.settings.identityUserAgent = String(body.identityUserAgent || '').trim();
+        }
+        if (hasField('startupDelaySeconds')) {
+            const seconds = Number(String(body.startupDelaySeconds ?? '').replace(',', '.'));
+            if (Number.isFinite(seconds)) {
+                config.settings.startupDelayMs = Math.max(0, Math.min(60, Math.round(seconds))) * 1000;
+            }
+        }
+        if (hasField('proxyPresent') || hasField('proxyEnabled') || hasField('proxyUrl')) {
+            config.settings.proxy = {
+                enabled: this.toBool(body.proxyEnabled),
+                url: String(body.proxyUrl || '').trim()
+            };
+            if (config.settings.proxy.enabled && config.settings.proxy.url) {
+                process.env.LUCY_PROXY = config.settings.proxy.url;
+            } else {
+                delete process.env.LUCY_PROXY;
+            }
+        }
 
         const previousAdventure = config.settings.adventure || {};
         const adventureFormPresent = hasField('adventurePresent') || hasField('adventureChannelId');

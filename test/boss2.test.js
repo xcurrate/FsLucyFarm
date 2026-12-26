@@ -382,7 +382,7 @@ test('Reward image hash separates a repost from a new Global Boss with the same 
     manager.stop();
 });
 
-test('Reward hash keeps the same Global Boss when endsAt changes', async () => {
+test('endsAt utama: endsAt berubah dianggap boss baru walau hash sama', async () => {
     const bytes = fs.readFileSync(path.join(__dirname, 'fixtures', 'boss-reward-1.png'));
     const url = 'https://cdn.discordapp.com/attachments/1/2/rewards-ends-at.png';
     const { manager } = setup(
@@ -404,10 +404,42 @@ test('Reward hash keeps the same Global Boss when endsAt changes', async () => {
     const clicks = [];
     const repost = createMessage(globalRewardComponents({ url, endsAt: ENDS_AT + 120 }), {
         id: 'global-ends-at-2',
+        clickButton: async (id) => { clicks.push(id); throw new Error('stop-test'); }
+    });
+    assert.equal(await manager.handle(repost.msg), 'fought');
+    assert.deepEqual(clicks, ['raid:fight'], 'endsAt berbeda = boss baru (hash hanya fallback)');
+    assert.equal(raid.fightsDone, 0);
+    manager.stop();
+});
+
+test('endsAt utama: repost dengan endsAt sama dianggap boss sama walau hash beda', async () => {
+    const imageA = fs.readFileSync(path.join(__dirname, 'fixtures', 'boss-reward-1.png'));
+    const imageB = fs.readFileSync(path.join(__dirname, 'fixtures', 'boss-reward-2.png'));
+    const urlA = 'https://cdn.discordapp.com/attachments/1/2/ends-same-a.png';
+    const urlB = 'https://cdn.discordapp.com/attachments/1/2/ends-same-b.png';
+    const { manager } = setup(
+        { globalEnabled: true, fightsPerBoss: 1, delayMinMs: 0, delayMaxMs: 0 },
+        { downloadImage: async (url) => (url === urlA ? imageA : imageB) }
+    );
+
+    const first = createMessage(globalRewardComponents({ url: urlA }), {
+        id: 'global-same-ends-1',
+        clickButton: async () => { throw new Error('stop-test'); }
+    });
+    assert.equal(await manager.handle(first.msg), 'fought');
+    const raid = manager.getRaidState('guild-1', 'global');
+    raid.status = 'active';
+    raid.fightsDone = 1;
+    raid.rewardImageHash = sha256(imageA);
+    raid.bossEndsAt = ENDS_AT * 1000;
+
+    const clicks = [];
+    const repost = createMessage(globalRewardComponents({ url: urlB }), {
+        id: 'global-same-ends-2',
         clickButton: async (id) => clicks.push(id)
     });
     assert.equal(await manager.handle(repost.msg), 'maxed');
-    assert.deepEqual(clicks, [], 'Hash reward sama harus dianggap boss yang sama walau endsAt berubah');
+    assert.deepEqual(clicks, [], 'endsAt sama = boss yang sama walau hash gambar berubah');
     assert.equal(raid.fightsDone, 1);
     manager.stop();
 });
@@ -530,7 +562,8 @@ test('Boss2 restores hash and fightsDone from disk after restart', async () => {
 
         const newClicks = [];
         const newBoss = createMessage(globalRewardComponents({
-            url: 'https://cdn.discordapp.com/attachments/1/2/rewards-persist-new.png'
+            url: 'https://cdn.discordapp.com/attachments/1/2/rewards-persist-new.png',
+            endsAt: ENDS_AT + 120
         }), {
             id: 'global-persist-3',
             clickButton: async (id) => { newClicks.push(id); throw new Error('stop-test'); }

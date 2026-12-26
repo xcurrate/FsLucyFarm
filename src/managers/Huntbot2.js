@@ -3,6 +3,7 @@ const CONSTANTS = require('../constants');
 const { captchaResumeDelayMs } = require('../tierPolicy');
 const log = require('../../logger');
 const { accountPrefix, randomInt, sleep } = require('../utils');
+const { clickLucyButton } = require('./lucyButton');
 const TooEz = require('./TooEz');
 
 const DEFAULTS = { enabled: false, channelId: '', duration: '1D', sellAnimals: false, keepAnimals: false, upgradeEnabled: false, upgradeGain: '' };
@@ -18,6 +19,16 @@ const STARTUP_DELAY_MS = 3000;
 // masuk antrian, supaya command utama (Custom Command, Adventure, Gems, ...)
 // selalu didahulukan. Batas tunggu mencegah startup tertahan selamanya.
 const STARTUP_QUEUE_IDLE_MS = 1200;
+const DM_POLL_INTERVAL_MS = 30_000;
+const DM_POLL_BUFFER_MS = 10 * 60_000;
+
+function durationMsFromText(value) {
+    const match = String(value || '').match(/^(\d+)([MHD])$/i);
+    if (!match) return 24 * 60 * 60 * 1000;
+    const amount = Number(match[1]);
+    const unit = match[2].toUpperCase();
+    return amount * (unit === 'D' ? 86_400_000 : unit === 'H' ? 3_600_000 : 60_000);
+}
 const STARTUP_QUEUE_MAX_WAIT_MS = 90000;
 // Jeda 1 detik sebelum setiap command Huntbot agar pesan password tidak terlewat.
 const COMMAND_DELAY_MS = 1000;
@@ -120,12 +131,30 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
         return state.client.channels.cache.get(id) || await state.client.channels.fetch(id).catch(() => null);
     };
     const sendCommand = async (command, options = {}) => {
+        const lhbDuration = /^lhb\s+(\S+)/i.exec(command)?.[1] || '';
         const channelId = String(settings().channelId || '').trim();
         if (!channelId) {
             log.error(prefix() + 'Channel ID belum diatur.');
             return false;
         }
         await sleep(commandDelayMs());
+        // Opsi immediate: kirim langsung ke channel tanpa antrian command grinding
+        // (mis. `lucy autohunt` setelah huntbot selesai).
+        if (options.immediate) {
+            const channel = await getChannel();
+            if (!channel || typeof channel.send !== 'function') {
+                log.error(prefix() + 'Channel ID belum diatur atau channel tidak dapat diakses.');
+                return false;
+            }
+            try {
+                await channel.send(command);
+                log.info(prefix() + 'Terkirim (langsung): ' + command);
+                return true;
+            } catch (error) {
+                log.error(prefix() + 'Gagal mengirim "' + command + '": ' + (error.message || error));
+                return false;
+            }
+        }
         // Rutinitas startup tetap dikirim walau akun pause/stop (mirip whb/wboss dulu),
         // jadi pakai jalur commandSender yang mendukung allowWhilePaused.
         if (options.allowWhilePaused && commandSender?.send) {
@@ -136,8 +165,10 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
                 sendOptions.maxWaitMs = options.maxWaitMs;
             }
             const sent = await commandSender.send(command, 'Huntbot2', channelId, sendOptions);
-            if (sent) log.info(prefix() + 'Terkirim: ' + command);
-            else log.error(prefix() + 'Gagal mengirim "' + command + '".');
+            if (sent) {
+                log.info(prefix() + 'Terkirim: ' + command);
+                if (lhbDuration) startDmPoll(durationMsFromText(lhbDuration));
+            } else log.error(prefix() + 'Gagal mengirim "' + command + '".');
             return sent;
         }
         const channel = await getChannel();
@@ -148,11 +179,18 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
         // Tetap kirim saat istirahat (allowDuringRest) agar siklus huntbot tidak berhenti.
         if (commandSender?.send) {
             const sent = await commandSender.send(command, 'Huntbot2', channelId, { allowDuringRest: true, skipRetry: true });
-            if (sent) log.info(prefix() + 'Terkirim: ' + command);
-            else log.error(prefix() + 'Gagal mengirim "' + command + '".');
+            if (sent) {
+                log.info(prefix() + 'Terkirim: ' + command);
+                if (lhbDuration) startDmPoll(durationMsFromText(lhbDuration));
+            } else log.error(prefix() + 'Gagal mengirim "' + command + '".');
             return sent;
         }
-        try { await runLucyAction(() => channel.send(command)); log.info(prefix() + 'Terkirim: ' + command); return true; }
+        try {
+            await runLucyAction(() => channel.send(command));
+            log.info(prefix() + 'Terkirim: ' + command);
+            if (lhbDuration) startDmPoll(durationMsFromText(lhbDuration));
+            return true;
+        }
         catch (error) { log.error(prefix() + 'Gagal mengirim "' + command + '": ' + (error.message || error)); return false; }
     };
 
@@ -201,7 +239,7 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
         const button = findButton(msg?.components || [], customId);
         if (!button || button.disabled === true) { log.warn(prefix() + 'Tombol konfirmasi ' + customId + ' tidak ditemukan/aktif.'); return false; }
         try {
-            await runLucyAction(() => msg.clickButton(customId));
+            await runLucyAction(() => clickLucyButton(msg, customId, { state, label: 'Huntbot2' }));
             log.success(prefix() + 'Konfirmasi ' + label + ' diklik (' + customId + ').');
             const currentSettings = settings();
             if (customId === 'sac_confirm' && currentSettings.upgradeEnabled && currentSettings.upgradeGain) {
@@ -216,6 +254,72 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             return true;
         } catch (error) { log.error(prefix() + 'Gagal klik tombol ' + customId + ': ' + (error.message || error)); return false; }
     };
+    let dmPollTimer = null;
+    let dmPollUntil = 0;
+    let dmPollSince = 0;
+    let dmChannelId = null;
+
+    const stopDmPoll = () => {
+        if (dmPollTimer) clearInterval(dmPollTimer);
+        dmPollTimer = null;
+        dmPollUntil = 0;
+    };
+
+    const getDmChannel = async () => {
+        if (dmChannelId) {
+            const cached = state.client?.channels?.cache?.get(dmChannelId);
+            if (cached) return cached;
+        }
+        try {
+            const dm = await state.client.users.createDM(CONSTANTS.LUCY_BOT_ID);
+            if (dm) dmChannelId = dm.id;
+            return dm;
+        } catch (error) {
+            log.warn(prefix() + 'Gagal mendapatkan DM channel Lucy: ' + (error.message || error));
+            return null;
+        }
+    };
+
+    const checkDm = async () => {
+        if (!settings().enabled || !state.client?.isReady() || Date.now() > dmPollUntil) {
+            stopDmPoll();
+            return;
+        }
+        const dm = await getDmChannel();
+        if (!dm) return;
+        try {
+            const messages = await dm.messages.fetch({ limit: 5 });
+            for (const msg of messages.values()) {
+                if (String(msg.author?.id) !== CONSTANTS.LUCY_BOT_ID) continue;
+                const created = Number(msg.createdTimestamp) || 0;
+                if (created && created < dmPollSince - 60_000) continue;
+                const text = getMessageText(msg).toLowerCase();
+                if (!text.includes('selesai berburu')) continue;
+                if (!markHandled(msg)) {
+                    await sendCommand('lucy autohunt', { immediate: true });
+                    log.success(prefix() + 'Poll DM: selesai berburu terdeteksi; lucy autohunt dikirim.');
+                }
+                stopDmPoll();
+                return;
+            }
+        } catch (error) {
+            log.warn(prefix() + 'Poll DM gagal: ' + (error.message || error));
+        }
+    };
+
+    const startDmPoll = (durationMs) => {
+        stopDmPoll();
+        if (!settings().enabled || !state.client?.isReady()) return;
+        dmPollSince = Date.now();
+        dmPollUntil = dmPollSince + Math.max(0, Number(durationMs) || 0) + DM_POLL_BUFFER_MS;
+        const interval = Number(state.huntbotDmPollIntervalOverrideMs) > 0
+            ? Number(state.huntbotDmPollIntervalOverrideMs)
+            : DM_POLL_INTERVAL_MS;
+        dmPollTimer = setInterval(() => { checkDm().catch(() => { }); }, interval);
+        if (typeof dmPollTimer.unref === 'function') dmPollTimer.unref();
+        log.info(prefix() + 'Poll DM Lucy aktif (interval ' + Math.round(interval / 1000) + 's, sampai ' + new Date(dmPollUntil).toLocaleTimeString() + ').');
+    };
+
     return {
         async handle(msg) {
             const cfg = settings();
@@ -228,9 +332,15 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             const inHuntbotChannel = !!cfg.channelId && msg.channel?.id === cfg.channelId;
 
             // DM "huntbot selesai berburu": ambil hasil dengan lucy autohunt.
-            if (isDm && (lower.includes('selesai berburu') || lower.includes(DM_DONE_TEXT))) {
+            // Teks Lucy bisa memuat emoji/backtick (`lucy autohunt`), jadi
+            // normalisasi markdown sebelum dicocokkan.
+            const normalized = lower.replace(/[`*_~|]/g, '').replace(/\s+/g, ' ');
+            if (isDm && /huntbot|autohunt|selesai berburu/i.test(lower)) {
+                log.info(`${prefix()}DM Lucy: "${text.slice(0, 160)}"`);
+            }
+            if (isDm && (normalized.includes('selesai berburu') || normalized.includes(DM_DONE_TEXT))) {
                 if (markHandled(msg)) return false;
-                await sendCommand('lucy autohunt');
+                await sendCommand('lucy autohunt', { immediate: true });
                 log.success(prefix() + 'DM selesai berburu terdeteksi; perintah lucy autohunt dikirim.');
                 return true;
             }
@@ -334,7 +444,15 @@ module.exports = function createHuntbot2Manager(state, commandSender, options = 
             }
             return false;
         },
-        stop() { for (const timer of timers) clearTimeout(timer); timers.clear(); handled.clear(); pendingAction = null; },
+        stop() {
+            for (const timer of timers) clearTimeout(timer);
+            timers.clear();
+            handled.clear();
+            pendingAction = null;
+            stopDmPoll();
+        },
+        startDmPoll,
+        stopDmPoll,
         // Rutinitas startup dipanggil setiap client ready (connect/login/restart).
         start({ delayMs = STARTUP_DELAY_MS } = {}) {
             const cfg = settings();
@@ -355,5 +473,6 @@ module.exports.parseReturnTimeMs = parseReturnTimeMs;
 module.exports.isPasswordPrompt = isPasswordPrompt;
 module.exports.isPasswordWrong = isPasswordWrong;
 module.exports.COMMAND_DELAY_MS = COMMAND_DELAY_MS;
+module.exports.durationMsFromText = durationMsFromText;
 module.exports.extractImageUrl = extractImageUrl;
 module.exports.findButton = findButton;

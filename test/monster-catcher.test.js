@@ -204,13 +204,27 @@ test('manager creation without injected downloader does not crash (TDZ regressio
     assert.equal(manager.getStatus().enabled, true);
 });
 
-test('sensor from a different DM channel than configured is ignored', async () => {
+test('sensor dari DM channel berbeda tetap diproses', async () => {
     const { manager, sent, loopEpoch } = setup({});
     const foreignChannel = withImage({ channel: { id: 'other-channel', type: 'DM' } });
     const handled = await manager.handle(foreignChannel);
-    assert.equal(handled, false, 'sensor from a channel other than the configured Lucy DM must be ignored');
-    assert.equal(sent.length, 0);
-    assert.equal(loopEpoch.paused, false);
+    assert.equal(handled, true, 'sensor dari DM Lucy harus diproses walau id channel beda');
+    assert.equal(loopEpoch.paused, true);
+    assert.equal(sent.some(s => s.cmd === 'ABC123' && s.channelId === 'other-channel'), true);
+});
+
+test('Poll DM memproses sensor yang event-nya terlewat', async () => {
+    const { state, manager, sent, loopEpoch } = setup();
+    state.monsterCatcherDmPollIntervalOverrideMs = 10;
+    const sensor = withImage({ id: 'poll-sensor', createdTimestamp: Date.now() });
+    const dm = { id: DM_CHANNEL_ID, messages: { fetch: async () => new Map([['s', sensor]]) } };
+    state.client.users = { createDM: async () => dm };
+
+    await manager.start();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(loopEpoch.paused, true);
+    assert.ok(sent.some(s => s.cmd === 'ABC123'));
+    manager.stop();
 });
 
 test('getStatus reports the configured DM channel ID', async () => {
