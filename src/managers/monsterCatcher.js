@@ -1,6 +1,5 @@
 const axios = require('axios');
 const CONSTANTS = require('../constants');
-const { captchaResumeDelayMs } = require('../tierPolicy');
 const log = require('../../logger');
 const { removeInvisibleChars, accountPrefix, sleep } = require('../utils');
 
@@ -9,9 +8,48 @@ const { removeInvisibleChars, accountPrefix, sleep } = require('../utils');
 const TooEz2 = require('./TooEz2');
 
 const SENSOR_TRIGGER_TEXT = '6 karakter pada gambar';
+const SENSOR_TRIGGER_PATTERNS = [
+    /6\s*karakter\s*pada\s*gambar/i,
+    /kata\s*6\s*huruf/i,
+    /\b6\s*huruf\b/i
+];
+const isSensorPrompt = (text) => SENSOR_TRIGGER_PATTERNS.some(pattern => pattern.test(text));
 const DONE_TRIGGER_TEXT = 'terima kasih';
+const DONE_TRIGGER_TEXTS = ['terima kasih', 'memastikan kamu manusia'];
+const isDoneText = (text) => DONE_TRIGGER_TEXTS.some(fragment => text.includes(fragment));
 const MISMATCH_TRIGGER_TEXT = 'belum cocok';
+const ATTEMPT_PATTERN = /\b\d+\s*\/\s*\d+\s*percobaan\b/i;
 const REFRESH_TRIGGER_TEXT = 'perlu diperbarui';
+
+const similarLetters = (letter) => {
+    for (const group of (TooEz2._internals?.GRUP_MIRIP || [])) {
+        if (group.includes(letter)) return group.filter(c => c !== letter);
+    }
+    return [];
+};
+
+const buildCandidates = (code, max = 3) => {
+    const base = String(code || '').toUpperCase();
+    if (!base) return [];
+    const out = [base];
+    // Prioritaskan grup konfusi sesuai urutan GRUP_MIRIP (0/O, 1/I, 2/Z, ...).
+    for (const group of (TooEz2._internals?.GRUP_MIRIP || [])) {
+        for (let i = 0; i < base.length && out.length < max; i++) {
+            if (!group.includes(base[i])) continue;
+            for (const alt of group) {
+                if (alt === base[i]) continue;
+                if (out.length >= max) break;
+                out.push(base.slice(0, i) + alt + base.slice(i + 1));
+            }
+        }
+    }
+    return [...new Set(out)];
+};
+
+const parseAttempts = (text) => {
+    const match = String(text || '').match(/\b(\d+)\s*\/\s*(\d+)\s*percobaan\b/i);
+    return match ? { used: Number(match[1]), max: Number(match[2]) } : null;
+};
 
 const STATUS = {
     IDLE: 'IDLE',
@@ -93,14 +131,6 @@ const parseWaitTimeMs = (text) => {
 
 module.exports = function createMonsterCatcherManager(state, configManager, loopManager, commandSender, options = {}) {
     const decoder = options.decoder || (buffer => TooEz2.decodeBuffer(buffer));
-    // Jeda resume dapat di-inject untuk pengujian. Bila tidak, jeda mengikuti
-    // tier akun (premium tanpa jeda, reguler memakai jeda aman).
-    const injectedResumeDelayMs = Number.isFinite(options.resumeDelayMs)
-        ? Math.max(0, options.resumeDelayMs)
-        : null;
-    const resumeDelayMs = () => (injectedResumeDelayMs !== null
-        ? injectedResumeDelayMs
-        : captchaResumeDelayMs(state.config?.accountTier));
     // `downloadImage` dideklarasikan dengan `const` di bawah; gunakan akses
     // lambat agar const di atas tidak mengevaluasi binding pada TDZ saat init.
     const getDownloader = () => options.downloader || downloadImage;
@@ -114,7 +144,11 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         lastCode: null,
         lastTriggerAt: 0,
         retryTimer: null,
-        resumeTimer: null,
+        verdictTimer: null,
+        candidates: [],
+        candidateIndex: 0,
+        attemptUsed: 0,
+        attemptMax: 3,
         processedMessageIds: new Set(),
         history: []
     };
@@ -136,8 +170,6 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
     const clearRetryTimer = () => {
         if (mc.retryTimer) clearTimeout(mc.retryTimer);
         mc.retryTimer = null;
-        if (mc.resumeTimer) clearTimeout(mc.resumeTimer);
-        mc.resumeTimer = null;
     };
 
     // Channel DM tujuan: prioritaskan channel pesan sensor terakhir, lalu setting eksplisit.
@@ -158,6 +190,7 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         dmPollTimer = null;
     };
 
+    // Ambil channel DM Lucy sendiri (bukan channel tujuan kirim kode).
     const getLucyDmChannel = async () => {
         if (dmPollChannelId) {
             const cached = state.client?.channels?.cache?.get(dmPollChannelId);
@@ -261,6 +294,36 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         log.success(`${prefix()}Loops dilanjutkan dengan sisa delay masing-masing.`);
     };
 
+    const clearVerdictTimer = () => {
+        if (mc.verdictTimer) clearTimeout(mc.verdictTimer);
+        mc.verdictTimer = null;
+    };
+
+    const scheduleVerdictTimeout = () => {
+        clearVerdictTimer();
+        const timeout = Number(state.monsterCatcherVerdictTimeoutOverrideMs) > 0
+            ? Number(state.monsterCatcherVerdictTimeoutOverrideMs)
+            : 90_000;
+        mc.verdictTimer = setTimeout(async () => {
+            mc.verdictTimer = null;
+            if (!mc.active) return;
+            log.warn(`${prefix()}Tidak ada verdict captcha; resume loop.`);
+            await finishCatch({ stopped: true, reason: 'verdict-timeout' });
+        }, timeout);
+        if (typeof mc.verdictTimer.unref === 'function') mc.verdictTimer.unref();
+    };
+
+    const sendNextCandidate = async () => {
+        if (!Array.isArray(mc.candidates) || mc.candidateIndex + 1 >= mc.candidates.length) return false;
+        mc.candidateIndex += 1;
+        mc.lastCode = mc.candidates[mc.candidateIndex];
+        log.warn(`${prefix()}Captcha salah; coba kandidat ${mc.candidateIndex + 1}/${mc.candidates.length}: ${mc.lastCode}`);
+        await sleep(850);
+        const sent = await sendDm(mc.lastCode);
+        if (sent) scheduleVerdictTimeout();
+        return sent;
+    };
+
     const beginCatch = async (msg) => {
         mc.status = STATUS.PAUSED;
         mc.channelId = String(msg.channel?.id || msg.channelId || '');
@@ -292,6 +355,10 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
                 return false;
             }
             mc.lastCode = code;
+            mc.candidates = buildCandidates(code, 3);
+            mc.candidateIndex = 0;
+            mc.attemptUsed = 1;
+            mc.attemptMax = 3;
             mc.phase = PHASE.AWAITING_VERDICT;
             recordHistory({ type: 'code', code, url: imageUrl });
             log.success(`${prefix()}Kode terdeteksi: ${code}. Mengirim ke DM Lucy...`);
@@ -300,6 +367,7 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
                 startRetry();
                 return false;
             }
+            scheduleVerdictTimeout();
             return true;
         } catch (error) {
             log.error(`${prefix()}Gagal memproses sensor: ${error.message}`);
@@ -313,57 +381,40 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
 
     const startRetry = async () => {
         mc.retryCount += 1;
-        const maxRetries = settings().maxRetries;
-        if (maxRetries > 0 && mc.retryCount > maxRetries) {
-            log.error(`${prefix()}Batas percobaan tercapai (${maxRetries}). Menghentikan proses & melanjutkan loop.`);
-            recordHistory({ type: 'gave-up', retryCount: mc.retryCount });
-            await finishCatch({ stopped: true });
-            return 'gave-up';
-        }
-        mc.status = STATUS.WAITING_RETRY;
-        mc.phase = PHASE.AWAITING_REFRESH;
-        log.warn(`${prefix()}Sensor gagal/belum cocok (percobaan ${mc.retryCount}). Mengirim "ulang"...`);
-        await sleep(850);
-        await sendDm('ulang');
-        return 'retry';
+        // Flow baru Lucy tidak menerima "ulang" dan tidak memberi percobaan
+        // berikutnya; jangan menahan loop. Resume dan tunggu sensor berikutnya.
+        log.warn(`${prefix()}Captcha gagal; flow baru tanpa "ulang"/percobaan berikutnya. Resume loop.`);
+        recordHistory({ type: 'gave-up', retryCount: mc.retryCount });
+        await finishCatch({ stopped: true, reason: 'captcha-failed' });
+        return 'gave-up';
     };
 
-    const handleRefreshNotice = (msg) => {
+    const handleRefreshNotice = async (msg) => {
         const text = messageText(msg);
         const waitMs = parseWaitTimeMs(text) || settings().retryWaitMs;
-        mc.status = STATUS.WAITING_RETRY;
-        mc.phase = PHASE.AWAITING_NEW_SENSOR;
         clearRetryTimer();
-        log.info(`${prefix()}Lucy minta menunggu ${Math.round(waitMs / 1000)} detik sebelum sensor baru.`);
+        log.info(`${prefix()}Lucy minta menunggu ${Math.round(waitMs / 1000)} detik; flow baru tanpa "ulang", resume loop.`);
         recordHistory({ type: 'refresh', waitMs });
-        mc.retryTimer = setTimeout(async () => {
-            mc.retryTimer = null;
-            log.info(`${prefix()}Waktu tunggu selesai; kirim "ulang" untuk sensor baru.`);
-            await sendDm('ulang');
-        }, waitMs);
-        if (typeof mc.retryTimer.unref === 'function') mc.retryTimer.unref();
+        await finishCatch({ stopped: true, reason: 'refresh' });
         return 'waiting';
     };
 
     const finishCatch = async (reason = {}) => {
+        clearVerdictTimer();
         clearRetryTimer();
         mc.status = STATUS.RESUMING;
         recordHistory({ type: 'done', ...reason });
-        // Beri jeda mengikuti tier akun setelah captcha selesai sebelum loop
-        // dilanjutkan (premium tanpa jeda, reguler menunggu). Dijadwalkan (bukan
-        // memblokir) agar pesan Discord lain tetap diproses.
-        if (mc.resumeTimer) clearTimeout(mc.resumeTimer);
-        mc.resumeTimer = setTimeout(() => {
-            mc.resumeTimer = null;
-            resumeLoops();
-            mc.status = STATUS.IDLE;
-            mc.phase = PHASE.IDLE;
-            log.success(`${prefix()}Proses catch selesai; loop kembali normal.`);
-        }, resumeDelayMs());
-        if (typeof mc.resumeTimer.unref === 'function') mc.resumeTimer.unref();
+        resumeLoops();
+        mc.status = STATUS.IDLE;
+        mc.phase = PHASE.IDLE;
         mc.retryCount = 0;
         mc.lastCode = null;
         mc.channelId = '';
+        mc.candidates = [];
+        mc.candidateIndex = 0;
+        mc.attemptUsed = 0;
+        mc.attemptMax = 3;
+        log.success(`${prefix()}Proses catch selesai; loop kembali normal.`);
         return true;
     };
 
@@ -382,20 +433,37 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
         // hanya karena berbeda dari dmChannelId config. Pakai channel aktual.
         const incomingChannelId = String(msg.channel?.id || msg.channelId || '');
         if (incomingChannelId) mc.channelId = incomingChannelId;
-        if (!mc.active && text.includes(SENSOR_TRIGGER_TEXT) && cfg.dmChannelId && incomingChannelId && incomingChannelId !== cfg.dmChannelId) {
+        if (!mc.active && isSensorPrompt(text) && cfg.dmChannelId && incomingChannelId && incomingChannelId !== cfg.dmChannelId) {
             log.info(`${prefix()}DM channel berbeda dari config (${incomingChannelId} ≠ ${cfg.dmChannelId}); tetap diproses.`);
         }
 
         // Konfirmasi selesai selalu diproses, apapun statusnya.
-        if (text.includes(DONE_TRIGGER_TEXT)) {
+        if (isDoneText(text)) {
             if (markHandled(msg)) return false;
             await finishCatch({ confirmed: true });
             return true;
         }
 
-        if (text.includes(MISMATCH_TRIGGER_TEXT)) {
+        if (text.includes(MISMATCH_TRIGGER_TEXT) || ATTEMPT_PATTERN.test(text)) {
             if (mc.active && !markHandled(msg)) {
-                await startRetry();
+                clearVerdictTimer();
+                const attempts = parseAttempts(text);
+                if (attempts) {
+                    mc.attemptUsed = attempts.used;
+                    mc.attemptMax = attempts.max;
+                } else {
+                    mc.attemptUsed = Math.max(mc.attemptUsed, 0) + 1;
+                }
+                if (mc.attemptMax && mc.attemptUsed >= mc.attemptMax) {
+                    log.warn(`${prefix()}Percobaan captcha habis (${mc.attemptUsed}/${mc.attemptMax}); resume loop.`);
+                    await finishCatch({ stopped: true, reason: 'attempts-exhausted' });
+                    return true;
+                }
+                const sentNext = await sendNextCandidate();
+                if (!sentNext) {
+                    log.warn(`${prefix()}Tidak ada kandidat captcha berikutnya; resume loop.`);
+                    await finishCatch({ stopped: true, reason: 'no-candidate' });
+                }
                 return true;
             }
             return false;
@@ -409,7 +477,7 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
             return false;
         }
 
-        if (text.includes(SENSOR_TRIGGER_TEXT)) {
+        if (isSensorPrompt(text)) {
             const imageUrl = extractImageUrl(msg);
             if (!imageUrl) return false;
             if (markHandled(msg)) return false;
@@ -432,6 +500,7 @@ module.exports = function createMonsterCatcherManager(state, configManager, loop
 
         stop() {
             stopDmPoll();
+            clearVerdictTimer();
             clearRetryTimer();
             if (mc.active && loopManager && typeof loopManager.resumeMonsterCatch === 'function') {
                 loopManager.resumeMonsterCatch();

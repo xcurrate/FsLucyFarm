@@ -8,11 +8,10 @@ const TooEz2 = require('../src/managers/TooEz2');
 const { normalizeMonsterCatcherSettings, messageText, extractImageUrl, parseWaitTimeMs, CONSTANTS } = createMonsterCatcherManager;
 const LUCY_ID = CONSTANTS?.SENSOR_TRIGGER_TEXT ? '1438615298012872817' : require('../src/constants').LUCY_BOT_ID;
 
-function setup({ config = {}, decoder = () => 'ABC123', downloader = async () => Buffer.from('fake-png'), resumeDelayMs, accountTier } = {}) {
+function setup({ config = {}, decoder = () => 'ABC123', downloader = async () => Buffer.from('fake-png') } = {}) {
     const state = {
         client: { isReady: () => true, user: { id: 'me' } },
         config: {
-            accountTier,
             settings: {
                 monsterCatcher: normalizeMonsterCatcherSettings({
                     enabled: true,
@@ -41,7 +40,7 @@ function setup({ config = {}, decoder = () => 'ABC123', downloader = async () =>
         { getMonsterCatcherSettings: () => normalizeMonsterCatcherSettings(state.config.settings.monsterCatcher) },
         loopManager,
         commandSender,
-        { decoder, downloader, resumeDelayMs }
+        { decoder, downloader }
     );
     return { state, manager, sent, loopEpoch };
 }
@@ -115,72 +114,31 @@ test('sensor trigger pauses loops, decodes image, sends code to DM Lucy', async 
 });
 
 test('done confirmation resumes loops and ends the catch', async () => {
-    const { manager, loopEpoch, sent } = setup({ decoder: () => 'ABC123', resumeDelayMs: 0 });
+    const { manager, loopEpoch, sent } = setup({ decoder: () => 'ABC123' });
     await manager.handle(withImage());
 
     const done = sensorMessage({ content: '✅ Terima kasih, catch selesai', id: 'done-1' });
     const handled = await manager.handle(done);
     assert.equal(handled, true);
-    // Resume dijadwalkan (jeda aman), jadi beri kesempatan timer 0 ms berjalan.
-    await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(loopEpoch.resumed, true, 'loops must resume after catch selesai');
     assert.equal(manager.getStatus().status, 'IDLE');
     assert.equal(manager.getStatus().active, false);
     assert.equal(sent.filter(s => s.cmd === 'ABC123').length, 1, 'sensor must not reprocess');
 });
 
-test('captcha resume memakai jeda aman 10 detik sebelum loop lanjut', async () => {
-    // Jeda default berasal dari konstanta CAPTCHA_RESUME_DELAY_MS (10 detik).
-    assert.equal(require('../src/constants').CAPTCHA_RESUME_DELAY_MS, 10000);
-
-    const { manager, loopEpoch } = setup({ decoder: () => 'ABC123', resumeDelayMs: 10000 });
-    await manager.handle(withImage());
-    await manager.handle(sensorMessage({ content: '✅ Terima kasih, catch selesai', id: 'done-wait' }));
-
-    // Belum 10 detik: loop belum dilanjutkan.
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(loopEpoch.resumed, false, 'loop belum lanjut sebelum jeda 10 detik');
-    assert.equal(manager.getStatus().status, 'RESUMING');
-
-    // Bersihkan timer agar proses test tidak menunggu 10 detik.
-    manager.stop();
-});
-
-test('akun reguler memakai jeda aman, akun premium lanjut tanpa jeda', async () => {
-    // Reguler: default tanpa injeksi memakai CAPTCHA_RESUME_DELAY_MS (10 dtk).
-    const regular = setup({ decoder: () => 'ABC123', accountTier: 'regular' });
-    await regular.manager.handle(withImage());
-    await regular.manager.handle(sensorMessage({ content: '✅ Terima kasih, catch selesai', id: 'done-reg' }));
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(regular.loopEpoch.resumed, false, 'reguler menunggu jeda aman');
-    assert.equal(regular.manager.getStatus().status, 'RESUMING');
-    regular.manager.stop();
-
-    // Premium: lanjut tanpa jeda, loop langsung dilanjutkan.
-    const premium = setup({ decoder: () => 'ABC123', accountTier: 'premium' });
-    await premium.manager.handle(withImage());
-    await premium.manager.handle(sensorMessage({ content: '✅ Terima kasih, catch selesai', id: 'done-prem' }));
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(premium.loopEpoch.resumed, true, 'premium lanjut tanpa jeda');
-    assert.equal(premium.manager.getStatus().status, 'IDLE');
-    premium.manager.stop();
-});
-
-test('mismatch triggers "ulang", waits for refresh, and re-requests a new sensor', async () => {
+test('captcha mismatch coba kandidat berikutnya (tanpa ulang)', async () => {
     const { manager, sent, loopEpoch } = setup({ decoder: () => 'ABC123' });
     await manager.handle(withImage({ id: 'sensor-1' }));
+    assert.equal(sent.filter(s => s.cmd === 'ABC123').length, 1);
 
-    // Lucy replies "belum cocok"
     const mismatch = sensorMessage({ content: '❌ Monsternya belum cocok', id: 'mismatch-1' });
-    await manager.handle(mismatch);
-    assert.equal(sent.some(s => s.cmd === 'ulang'), true);
-    assert.equal(manager.getStatus().status, 'WAITING_RETRY');
-    assert.equal(loopEpoch.paused, true, 'loops remain paused during retry');
-
-    // Lucy sends refresh notice: wait ~1 menit
-    const refresh = sensorMessage({ content: '⌛ Monster perlu diperbarui. Tunggu sekitar 1 menit lalu kirim', id: 'refresh-1' });
-    await manager.handle(refresh);
-    assert.equal(manager.getStatus().phase, 'awaitingNewSensor');
+    const handled = await manager.handle(mismatch);
+    assert.equal(handled, true);
+    assert.ok(!sent.some(s => s.cmd === 'ulang'), 'tidak boleh mengirim ulang');
+    assert.ok(sent.some(s => s.cmd === 'ABCI23'), 'kandidat kedua harus dikirim');
+    assert.equal(manager.getStatus().active, true, 'catch masih berjalan');
+    assert.equal(loopEpoch.paused, true);
+    manager.stop();
 });
 
 test('only messages from Lucy bot are processed', async () => {
@@ -276,36 +234,24 @@ test('new sensor while catching is processed without re-pausing', async () => {
     assert.equal(loopEpoch.pauses, 1, 'pause only once per catch');
 });
 
-test('full retry cycle: mismatch -> ulang -> refresh -> new sensor -> done', async () => {
-    const { state, manager, sent, loopEpoch } = setup({ decoder: () => 'ABC123', resumeDelayMs: 0 });
-
-    // Sensor pertama -> decode -> kirim kode
+test('3 percobaan: kandidat 2, kandidat 3, lalu resume', async () => {
+    const { manager, sent, loopEpoch } = setup({ decoder: () => 'ABC123' });
     await manager.handle(withImage({ id: 'sensor-1' }));
     assert.equal(sent.filter(s => s.cmd === 'ABC123').length, 1);
 
-    // Lucy: tidak cocok -> kirim "ulang"
-    await manager.handle(sensorMessage({ content: '❌ Monsternya belum cocok', id: 'mism-1' }));
-    assert.equal(sent.filter(s => s.cmd === 'ulang').length, 1);
+    await manager.handle(sensorMessage({ content: '⚠️ **|** 1/3 percobaan!', id: 'att-1' }));
+    assert.ok(sent.some(s => s.cmd === 'ABCI23'), 'kandidat kedua');
+    assert.equal(manager.getStatus().active, true);
 
-    // Lucy: minta tunggu 1 menit -> timer retry diset
-    await manager.handle(sensorMessage({ content: '⌛ Monster perlu diperbarui. Tunggu sekitar 1 menit lalu kirim', id: 'refresh-1' }));
-    assert.equal(manager.getStatus().phase, 'awaitingNewSensor');
-    assert.ok(state.monsterCatcher.retryTimer, 'retry timer must be scheduled');
+    await manager.handle(sensorMessage({ content: '⚠️ **|** 2/3 percobaan!', id: 'att-2' }));
+    assert.ok(sent.some(s => s.cmd === 'ABC1Z3'), 'kandidat ketiga');
+    assert.equal(manager.getStatus().active, true);
 
-    // Timer berjalan: mengirim "ulang" lagi untuk sensor baru
-    await new Promise(resolve => state.monsterCatcher.retryTimer._onTimeout ? (state.monsterCatcher.retryTimer._onTimeout(), resolve()) : resolve());
-    assert.equal(sent.filter(s => s.cmd === 'ulang').length, 2);
-
-    // Sensor baru -> decode -> kirim kode
-    await manager.handle(withImage({ id: 'sensor-2' }));
-    assert.equal(sent.filter(s => s.cmd === 'ABC123').length, 2);
-
-    // Konfirmasi selesai -> resume loop setelah jeda aman (timer, bukan langsung)
-    await manager.handle(sensorMessage({ content: '✅ Terima kasih, catch selesai', id: 'done-2' }));
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await manager.handle(sensorMessage({ content: '⚠️ **|** 3/3 percobaan!', id: 'att-3' }));
     assert.equal(loopEpoch.resumed, true);
     assert.equal(manager.getStatus().status, 'IDLE');
     assert.equal(manager.getStatus().active, false);
+    manager.stop();
 });
 
 // Fixture dari captcha nyata Lucy (PNG, seperti yang diunduh monsterCatcher).
@@ -322,4 +268,39 @@ test('sensor decodes real captcha images end to end', async () => {
         assert.equal(handled, true);
         assert.ok(sent.some(s => s.cmd === code && s.channelId === DM_CHANNEL_ID), `${file} harus terbaca ${code}`);
     }
+});
+
+test('sensor prompt baru "kata 6 huruf" memicu catch', async () => {
+    const { manager, sent, loopEpoch } = setup({ decoder: () => 'ABC123' });
+    const msg = withImage({
+        id: 'sensor-kata6',
+        content: '⚠️ **|** Beep Boop. Apa kamu manusia sungguhan? Balas dengan **kata 6 huruf** berikut supaya saya bisa memeriksanya!'
+    });
+    const handled = await manager.handle(msg);
+    assert.equal(handled, true);
+    assert.equal(loopEpoch.paused, true);
+    assert.ok(sent.some(s => s.cmd === 'ABC123'));
+    manager.stop();
+});
+
+test('balasan "1/3 percobaan" mengirim kandidat berikutnya (tanpa ulang)', async () => {
+    const { manager, sent } = setup({ decoder: () => 'ABC123' });
+    await manager.handle(withImage({ id: 'sensor-attempt' }));
+    const attempt = sensorMessage({ content: '⚠️ **|** 1/3 percobaan!', id: 'attempt-1' });
+    const handled = await manager.handle(attempt);
+    assert.equal(handled, true);
+    assert.ok(!sent.some(s => s.cmd === 'ulang'), 'flow baru tanpa ulang');
+    assert.ok(sent.some(s => s.cmd === 'ABCI23'), 'kandidat kedua dikirim');
+    assert.equal(manager.getStatus().active, true);
+    manager.stop();
+});
+
+test('balasan "memastikan kamu manusia" menyelesaikan catch', async () => {
+    const { manager, loopEpoch } = setup({ decoder: () => 'ABC123' });
+    await manager.handle(withImage({ id: 'sensor-ok' }));
+    const done = sensorMessage({ content: '👍 **|** Saya sudah memastikan kamu manusia! Terima kasih! :3', id: 'done-ok' });
+    const handled = await manager.handle(done);
+    assert.equal(handled, true);
+    assert.equal(loopEpoch.resumed, true);
+    manager.stop();
 });
